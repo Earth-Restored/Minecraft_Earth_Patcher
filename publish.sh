@@ -84,6 +84,8 @@ if [[ "$SKIP_DESKTOP" == false ]]; then
             -p:DebugType=None \
             -p:DebugSymbols=false
 
+        find "$TEMP_DIR" -type f -name "*.pdb" -delete
+
         rm -f "$ZIP_PATH"
         (cd "$TEMP_DIR" && zip -q -9 -r "$ZIP_PATH" .)
         rm -rf "$TEMP_DIR"

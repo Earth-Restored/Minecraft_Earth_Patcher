@@ -97,6 +97,8 @@ if (-not $skipDesktop) {
                     continue
                 }
 
+                Get-ChildItem -Path $tempPubDir -Filter "*.pdb" -Recurse -File | Remove-Item -Force
+
                 if (Test-Path $zipFilePath) {
                     Remove-Item $zipFilePath -Force
                 }
