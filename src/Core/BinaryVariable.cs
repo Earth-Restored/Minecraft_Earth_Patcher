@@ -14,4 +14,8 @@ public sealed class BinaryVariable
     [JsonIgnore]
     public int Address;
     public string TemplateString { get; set; }
+    public bool PreserveCase { get; set; }
+    public bool WriteLengthPrefix { get; set; } = true;
+    public bool NullTerminated { get; set; } = true;
+    public int? ExactLength { get; set; }
 }

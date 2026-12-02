@@ -11,7 +11,7 @@ public static class PatchElf
 
     public static readonly string FileName = OperatingSystem.IsWindows() ? $"patchelf-{Version}.exe" : $"patchelf-{Version}.tar.gz";
 
-    private const string Version = "0.19.1";
+    private const string Version = "0.19.3";
 
     private static readonly string ExtractedDirectory = $"patchelf-{Version}";
 

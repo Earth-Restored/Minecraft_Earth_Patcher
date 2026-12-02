@@ -35,16 +35,11 @@ public static class ApkProcessor
 
         foreach (var item in options.Variables)
         {
-            var split = item.Split('=');
+            var split = item.Split('=', 2);
 
             if (split.Length < 2)
             {
                 Log.Fatal($"Variable '{item}' doesn't have value (no '=')");
-                return false;
-            }
-            else if (split.Length > 2)
-            {
-                Log.Fatal($"Too many '=' in variable ({item})");
                 return false;
             }
 

@@ -4,8 +4,8 @@
     <TargetFramework>net11.0-android</TargetFramework>
     <SupportedOSPlatformVersion>29</SupportedOSPlatformVersion>
     <ApplicationId>com.github.earth_restored.mcepcatcher</ApplicationId>
-    <ApplicationVersion>1</ApplicationVersion>
-    <ApplicationDisplayVersion>1.6.0</ApplicationDisplayVersion>
+    <ApplicationVersion>2</ApplicationVersion>
+    <ApplicationDisplayVersion>1.7.0</ApplicationDisplayVersion>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
     <AndroidEnableProfiledAot>false</AndroidEnableProfiledAot>
     <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
@@ -46,6 +46,7 @@
 
   <ItemGroup>
     <AndroidJavaLibrary Include="../AndroidBridge/build/libs/android-bridge-fat.jar" />
+    <ProguardConfiguration Include="../AndroidBridge/consumer-rules.pro" />
   </ItemGroup>
 
   <Target Name="BuildAndroidBridge" BeforeTargets="BeforeBuild" Condition="!Exists('../AndroidBridge/build/libs/android-bridge-fat.jar')">

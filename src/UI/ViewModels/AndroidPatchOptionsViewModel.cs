@@ -223,6 +223,18 @@ public sealed class AndroidPatchOptionsViewModel : ViewModelBase
         get => xboxLiveHostname;
         set => this.RaiseAndSetIfChanged(ref xboxLiveHostname, value);
     }
+    private bool changeSkinPackKey;
+    public bool ChangeSkinPackKey
+    {
+        get => changeSkinPackKey;
+        set => this.RaiseAndSetIfChanged(ref changeSkinPackKey, value);
+    }
+    private string skinPackKey;
+    public string SkinPackKey
+    {
+        get => skinPackKey;
+        set => this.RaiseAndSetIfChanged(ref skinPackKey, value);
+    }
 
     public ReactiveCommand<Unit, Unit> PickApkCommand { get; }
     public ReactiveCommand<Unit, Unit> PickResourcePackCommand { get; }
@@ -257,6 +269,8 @@ public sealed class AndroidPatchOptionsViewModel : ViewModelBase
         ChangeXboxLiveAddress = false;
         XboxLiveProtocol = (int)ProtocolEnum.Https;
         XboxLiveHostname = "xboxlive.com";
+        ChangeSkinPackKey = true;
+        SkinPackKey = Core.Patcher.DefaultSkinPackKey;
 
         IsSimpleMode = true;
 
@@ -315,6 +329,7 @@ public sealed class AndroidPatchOptionsViewModel : ViewModelBase
             yield return "change-xboxlive-address-base";
             yield return "change-xboxlive-address-extra";
         }
+        if (ChangeSkinPackKey) yield return "change-skin-pack-key";
         yield return "add-arcore-apikey"; // make sure it runs after change-package-name
     }
 
@@ -380,6 +395,10 @@ public sealed class AndroidPatchOptionsViewModel : ViewModelBase
                 yield return $"xboxlivehostname={XboxLiveHostname}";
             }
         }
+        if (ChangeSkinPackKey)
+        {
+            yield return $"skinpackkey={SkinPackKey}";
+        }
     }
 
     private void EnforceSimpleModeDefaults()
@@ -397,6 +416,8 @@ public sealed class AndroidPatchOptionsViewModel : ViewModelBase
         ChangePlayfabApiAddress = true;
         ChangeXboxABAddress = true;
         ChangeXboxLiveAddress = true;
+        ChangeSkinPackKey = true;
+        SkinPackKey = Core.Patcher.DefaultSkinPackKey;
     }
 
     public async Task<Core.ApkProcessor.Options?> BuildOptionsAsync()
@@ -487,6 +508,12 @@ public sealed class AndroidPatchOptionsViewModel : ViewModelBase
         if (ChangeXboxLiveAddress && IPAddress.TryParse(XboxLiveHostname.Split(':')[0], out _))
         {
             await DialogHelper.ShowError("Xbox live address cannot be an IP");
+            return null;
+        }
+
+        if (ChangeSkinPackKey && !Core.Patcher.IsValidSkinPackKey(SkinPackKey))
+        {
+            await DialogHelper.ShowError($"Skin pack encryption key must be exactly {Core.Patcher.SkinPackKeyLength} ASCII characters");
             return null;
         }
 

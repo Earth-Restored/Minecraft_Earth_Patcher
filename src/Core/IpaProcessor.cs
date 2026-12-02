@@ -33,8 +33,6 @@ public static class IpaProcessor
             return false;
         }
 
-        string authProtocol = options.Protocol == 0 ? "http://" : "https://";
-        string authBaseUrl = $"{authProtocol}{options.Hostname}";
         string locatorProtocol = options.LocatorProtocol == 0 ? "http://" : "https://";
         string locatorBaseUrl = $"{locatorProtocol}{options.LocatorHostname}";
 
@@ -82,7 +80,7 @@ public static class IpaProcessor
         if (options.DisableSunsetTimeCheck)
         {
             Log.Information("Disabling sunset time check");
-            byte[] sunsetPatch = { 0xE1, 0x05, 0x00, 0x54 };
+            byte[] sunsetPatch = [0xE1, 0x05, 0x00, 0x54];
             PatchAtOffset(exePath, 0x1129080, sunsetPatch);
             Log.Debug("Done");
         }
@@ -175,6 +173,13 @@ public static class IpaProcessor
             Log.Debug("Done");
         }
 
+        if (options.ChangeSkinPackKey)
+        {
+            Log.Information("Patching skin pack encryption key");
+            PatchSkinPackKey(exePath, options.SkinPackKey);
+            Log.Debug("Done");
+        }
+
         if (options.ForceInteractiveSignIn)
         {
             Log.Information("Forcing interactive sign-in");
@@ -249,7 +254,7 @@ public static class IpaProcessor
     }
 
     private static readonly (long Site, int Rd, long Slot)[] XalAdrRedirects =
-    {
+    [
         (0xB1C58, 1, 0x1000),
         (0xB2D8C, 0, 0x1080),
         (0xB1C74, 1, 0x1100),
@@ -257,37 +262,76 @@ public static class IpaProcessor
         (0xB2628, 0, 0x1180),
         (0xB26F8, 0, 0x1180),
         (0x98CD8, 1, 0x1200),
-    };
+    ];
 
     private static readonly byte[][] XalOriginalSites =
-    {
-        new byte[] { 0x01, 0xE1, 0x13, 0x70 },
-        new byte[] { 0xE0, 0x61, 0x13, 0x10 },
-        new byte[] { 0x01, 0xE1, 0x13, 0x10 },
-        new byte[] { 0x21, 0x30, 0x1F, 0x30 },
-        new byte[] { 0xC0, 0x9D, 0x13, 0x30 },
-        new byte[] { 0x40, 0x97, 0x13, 0x30 },
-        new byte[] { 0x61, 0x30, 0x1F, 0x50 },
-    };
+    [
+        [0x01, 0xE1, 0x13, 0x70],
+        [0xE0, 0x61, 0x13, 0x10],
+        [0x01, 0xE1, 0x13, 0x10],
+        [0x21, 0x30, 0x1F, 0x30],
+        [0xC0, 0x9D, 0x13, 0x30],
+        [0x40, 0x97, 0x13, 0x30],
+        [0x61, 0x30, 0x1F, 0x50],
+    ];
 
     private const long XalSchemeAddress = 0xD99BF;
 
     private static readonly (long Site, byte[] Original, byte[] Patched)[] XalWebViewDispatchSites =
-    {
+    [
         (0x2B2D0, new byte[] { 0x0F, 0x00, 0x00, 0x14 }, new byte[] { 0x02, 0x00, 0x00, 0x14 }),
         (0x2B2D4, new byte[] { 0xA8, 0x01, 0x00, 0x34 }, new byte[] { 0x1F, 0x20, 0x03, 0xD5 }),
         (0x2B5E0, new byte[] { 0x48, 0x02, 0x00, 0x54 }, new byte[] { 0x4E, 0x02, 0x00, 0x54 }),
-    };
+    ];
 
     private const long ForceInteractiveSignInAddress = 0x6F9314;
 
-    private static readonly byte[] ForceInteractiveSignInOriginal = { 0x62, 0x02, 0x00, 0x34 };
-    private static readonly byte[] ForceInteractiveSignInPatched = { 0x1F, 0x20, 0x03, 0xD5 };
+    private static readonly byte[] ForceInteractiveSignInOriginal = [0x62, 0x02, 0x00, 0x34];
+    private static readonly byte[] ForceInteractiveSignInPatched = [0x1F, 0x20, 0x03, 0xD5];
 
     private const long SpeedLimitGateAddress = 0x1869BD4;
 
-    private static readonly byte[] SpeedLimitGateOriginal = { 0xCB, 0x06, 0x00, 0x54 };
-    private static readonly byte[] SpeedLimitGatePatched = { 0x36, 0x00, 0x00, 0x14 };
+    private static readonly byte[] SpeedLimitGateOriginal = [0xCB, 0x06, 0x00, 0x54];
+    private static readonly byte[] SpeedLimitGatePatched = [0x36, 0x00, 0x00, 0x14];
+
+    private const long SkinPackKeyFunctionAddress = 0x961C04;
+
+    private static readonly byte[] SkinPackKeyOriginalPrologue =
+    [
+        0xFC, 0x6F, 0xBA, 0xA9, 0xFA, 0x67, 0x01, 0xA9, 0xF8, 0x5F, 0x02, 0xA9, 0xF6, 0x57, 0x03, 0xA9,
+    ];
+
+    private static readonly byte[] SkinPackKeyStub =
+    [
+        0xFD, 0x7B, 0xBE, 0xA9, 0xF3, 0x0B, 0x00, 0xF9, 0xF3, 0x03, 0x08, 0xAA, 0x00, 0x06, 0x80, 0x52,
+        0xE9, 0x4B, 0xD2, 0x94, 0xC9, 0x01, 0x00, 0x10, 0x20, 0x05, 0x40, 0xAD, 0x00, 0x04, 0x00, 0xAD,
+        0x1F, 0x80, 0x00, 0x39, 0x08, 0x06, 0x80, 0xD2, 0x08, 0x01, 0x41, 0xB2, 0x09, 0x04, 0x80, 0x52,
+        0x60, 0x02, 0x00, 0xF9, 0x69, 0xA2, 0x00, 0xA9, 0xF3, 0x0B, 0x40, 0xF9, 0xFD, 0x7B, 0xC2, 0xA8,
+        0xC0, 0x03, 0x5F, 0xD6, 0x1F, 0x20, 0x03, 0xD5, 0x1F, 0x20, 0x03, 0xD5,
+    ];
+
+    private static void PatchSkinPackKey(string exePath, string skinPackKey)
+    {
+        if (!Patcher.IsValidSkinPackKey(skinPackKey))
+        {
+            throw new InvalidDataException($"Skin pack encryption key must be exactly {Patcher.SkinPackKeyLength} non-null ASCII characters.");
+        }
+
+        byte[] data = File.ReadAllBytes(exePath);
+
+        byte[] actual = new byte[SkinPackKeyOriginalPrologue.Length];
+        Array.Copy(data, SkinPackKeyFunctionAddress, actual, 0, actual.Length);
+        if (!actual.SequenceEqual(SkinPackKeyOriginalPrologue))
+        {
+            throw new InvalidDataException($"Unexpected bytes at skin pack key function 0x{SkinPackKeyFunctionAddress:X} (found {Convert.ToHexString(actual)}, expected {Convert.ToHexString(SkinPackKeyOriginalPrologue)}), the binary may be different from the supported version");
+        }
+
+        byte[] keyBytes = Encoding.ASCII.GetBytes(skinPackKey);
+        Array.Copy(SkinPackKeyStub, 0, data, SkinPackKeyFunctionAddress, SkinPackKeyStub.Length);
+        Array.Copy(keyBytes, 0, data, SkinPackKeyFunctionAddress + SkinPackKeyStub.Length, keyBytes.Length);
+
+        File.WriteAllBytes(exePath, data);
+    }
 
     private static void PatchSpeedLimit(string exePath)
     {
@@ -392,13 +436,13 @@ public static class IpaProcessor
         }
 
         string[] slots =
-        {
+        [
             $"{scheme}://{hostname}/auth.xboxlive.com",
             $"%s{hostname}/%s%s.xboxlive.com",
             $"{scheme}://{hostname}/xboxlive.com",
             $"{scheme}://{hostname}/%s.live%s.com",
             $"*.{hostname}",
-        };
+        ];
 
         for (int i = 0; i < slots.Length; i++)
         {
@@ -571,7 +615,7 @@ public static class IpaProcessor
     }
 
     private static readonly EndpointSite[] EndpointSites =
-    {
+    [
         new() { Group = "xboxlive", Adrp = 0xB406CC, Add = 0xB406D0, Rd = 8, OriginalVm = 0x1041973C4, Tail = "clubaccounts.xboxlive.com" },
         new() { Group = "xboxlive", Adrp = 0xB4072C, Add = 0xB40730, Rd = 8, OriginalVm = 0x1041973E6, Tail = "avty.xboxlive.com" },
         new() { Group = "xboxlive", Adrp = 0xB40784, Add = 0xB40788, Rd = 8, OriginalVm = 0x104197400, Tail = "comments.xboxlive.com" },
@@ -592,7 +636,7 @@ public static class IpaProcessor
         new() { Group = "playfab", Adrp = 0x6D66A8, Add = 0x6D66AC, Rd = 0, OriginalVm = 0x10418472F, Tail = "" },
         new() { Group = "playfab", Adrp = 0xB668A8, Add = 0xB668AC, Rd = 0, OriginalVm = 0x10418472F, Tail = "" },
         new() { Group = "playfab", Adrp = 0x259E628, Add = 0x259E62C, Rd = 1, OriginalVm = 0x10418472F, Tail = "" },
-    };
+    ];
 
     private static void PatchServiceEndpoints(string exePath, string scheme, string hostname, bool xboxlive, bool xboxab, bool playfab,
         string? xboxliveScheme = null, string? xboxliveHostname = null,
@@ -811,6 +855,8 @@ public static class IpaProcessor
         public bool DisableSpeedLimit { get; set; } = false;
         public bool ChangeAppName { get; set; } = true;
         public bool RemoveDrm { get; set; } = true;
+        public bool ChangeSkinPackKey { get; set; } = true;
+        public string SkinPackKey { get; set; } = Patcher.DefaultSkinPackKey;
     }
 #pragma warning restore CS8618
 }

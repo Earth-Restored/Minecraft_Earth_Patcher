@@ -212,6 +212,20 @@ public sealed class IosPatchOptionsViewModel : ViewModelBase
         set => this.RaiseAndSetIfChanged(ref _xboxLiveHostname, value);
     }
 
+    private bool _changeSkinPackKey = true;
+    public bool ChangeSkinPackKey
+    {
+        get => _changeSkinPackKey;
+        set => this.RaiseAndSetIfChanged(ref _changeSkinPackKey, value);
+    }
+
+    private string _skinPackKey = Core.Patcher.DefaultSkinPackKey;
+    public string SkinPackKey
+    {
+        get => _skinPackKey;
+        set => this.RaiseAndSetIfChanged(ref _skinPackKey, value);
+    }
+
     public ReactiveCommand<Unit, Unit> PickIpaCommand { get; }
 
     public IosPatchOptionsViewModel()
@@ -258,6 +272,8 @@ public sealed class IosPatchOptionsViewModel : ViewModelBase
         ChangePlayfabApiAddress = true;
         ChangeXboxABAddress = true;
         ChangeXboxLiveAddress = true;
+        ChangeSkinPackKey = true;
+        SkinPackKey = Core.Patcher.DefaultSkinPackKey;
     }
 
     public async Task<Core.IpaProcessor.Options?> BuildOptionsAsync()
@@ -335,6 +351,12 @@ public sealed class IosPatchOptionsViewModel : ViewModelBase
             }
         }
 
+        if (ChangeSkinPackKey && !Core.Patcher.IsValidSkinPackKey(SkinPackKey))
+        {
+            await DialogHelper.ShowError($"Skin pack encryption key must be exactly {Core.Patcher.SkinPackKeyLength} ASCII characters");
+            return null;
+        }
+
         var ipaOptions = new Core.IpaProcessor.Options()
         {
             Autonomous = true,
@@ -357,6 +379,8 @@ public sealed class IosPatchOptionsViewModel : ViewModelBase
             DisableSpeedLimit = DisableSpeedLimit,
             ChangeAppName = ChangeAppName,
             RemoveDrm = RemoveDrm,
+            ChangeSkinPackKey = ChangeSkinPackKey,
+            SkinPackKey = SkinPackKey,
         };
 
         if (!LoginServerSingleDomainMode)

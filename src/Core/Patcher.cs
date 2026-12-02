@@ -8,6 +8,12 @@ namespace MCEPatcher.Core;
 
 public sealed partial class Patcher
 {
+    public const string DefaultSkinPackKey = "EarthRestoredCustomSkinPackKey01";
+    public const int SkinPackKeyLength = 32;
+
+    public static bool IsValidSkinPackKey(string? key)
+        => key is { Length: SkinPackKeyLength } && Ascii.IsValid(key) && !key.Contains('\0');
+
     private string _patchesLoation;
     private string _filesLocation;
 
@@ -58,7 +64,8 @@ public sealed partial class Patcher
                     {
                         if (context.Variables.TryGetValue(variableName, out string? variableValue))
                         {
-                            value = value.Replace($"${{{variableName}}}", variableValue.ToLowerInvariant());
+                            var replacement = variable.PreserveCase ? variableValue : variableValue.ToLowerInvariant();
+                            value = value.Replace($"${{{variableName}}}", replacement);
                         }
                         else
                         {
@@ -66,10 +73,14 @@ public sealed partial class Patcher
                         }
                     }
 
-                    var valueBytes = Encoding.ASCII.GetBytes(value + "\0");
-                    var lengthBytes = BitConverter.GetBytes(valueBytes.Length - 1);
+                    if (variable.ExactLength.HasValue && (value.Length != variable.ExactLength.Value || !Ascii.IsValid(value) || value.Contains('\0')))
+                    {
+                        throw new Exception($"Variable string '{value}' must be exactly {variable.ExactLength.Value} ASCII characters");
+                    }
 
-                    if (valueBytes.Length > 8 * 16 - 4)
+                    var valueBytes = Encoding.ASCII.GetBytes(variable.NullTerminated ? value + "\0" : value);
+
+                    if (variable.WriteLengthPrefix && valueBytes.Length > 8 * 16 - 4)
                     {
                         throw new Exception($"String '{value}' is too long, max length allowed is: {8 * 16 - 4}");
                     }
@@ -78,7 +89,11 @@ public sealed partial class Patcher
                     var stream = GetBinaryStream(file);
 
                     stream.Seek(variable.Address, SeekOrigin.Begin);
-                    stream.Write(lengthBytes, 0, 4);
+                    if (variable.WriteLengthPrefix)
+                    {
+                        var lengthBytes = BitConverter.GetBytes(variable.NullTerminated ? valueBytes.Length - 1 : valueBytes.Length);
+                        stream.Write(lengthBytes, 0, 4);
+                    }
                     stream.Write(valueBytes, 0, valueBytes.Length);
                 }
             }

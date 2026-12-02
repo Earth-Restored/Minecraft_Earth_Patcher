@@ -1,0 +1,21 @@
+{
+    "Prerequisites":
+    [
+    ],
+    "VariablesUsed":
+    [
+        "skinpackkey"
+    ],
+    "BinaryVariables":
+    [
+        {
+            "File": "lib/arm64-v8a/libgenoa.so",
+            "HexAddress": "0x014F99D0",
+            "TemplateString": "${skinpackkey}",
+            "PreserveCase": true,
+            "WriteLengthPrefix": false,
+            "NullTerminated": false,
+            "ExactLength": 32
+        }
+    ]
+}
