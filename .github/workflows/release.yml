@@ -218,6 +218,10 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+          cache: gradle
+          cache-dependency-path: |
+            src/AndroidBridge/*.gradle*
+            src/AndroidBridge/gradle/wrapper/gradle-wrapper.properties
 
       - name: Install Android workload
         shell: bash
@@ -315,6 +319,10 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+          cache: gradle
+          cache-dependency-path: |
+            src/WasmBridge/*.gradle*
+            src/AndroidBridge/gradle/wrapper/gradle-wrapper.properties
 
       - name: Pack NuGet packages
         shell: bash
