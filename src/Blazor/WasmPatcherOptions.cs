@@ -23,7 +23,7 @@ public sealed class WasmServerConfig
     public string PackageName { get; set; } = "com.github.earth_restored.solace";
     public string SkinPackKey { get; set; } = Patcher.DefaultSkinPackKey;
 
-    public int AndroidOSVersion { get; set; } = 14;
+    public int AndroidOSVersion { get; set; } = 15;
     public bool DisableSpeedLimit { get; set; } = true;
 
     /// <summary>

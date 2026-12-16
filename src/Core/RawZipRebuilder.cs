@@ -86,7 +86,7 @@ public static class RawZipRebuilder
             _out = output;
         }
 
-        public async Task CopyRawEntryAsync(Stream sourceZip, CentralEntry entry, int alignStored = 4, CancellationToken ct = default)
+        public async Task CopyRawEntryAsync(Stream sourceZip, CentralEntry entry, int alignStored = 4, Action<long>? onBytesProcessed = null, CancellationToken ct = default)
         {
             // Read source local file header to locate the exact compressed data start
             byte[] localHdr = new byte[30];
@@ -122,6 +122,7 @@ public static class RawZipRebuilder
                 await _out.WriteAsync(_copyBuf.AsMemory(0, read), ct);
                 remaining -= read;
                 bytesSinceYield += read;
+                onBytesProcessed?.Invoke(read);
                 if (OperatingSystem.IsBrowser() && bytesSinceYield >= 4 * 1024 * 1024)
                 {
                     bytesSinceYield = 0;
@@ -132,7 +133,7 @@ public static class RawZipRebuilder
             _writtenEntries.Add(entry with { LocalHeaderOffset = newLocalOffset });
         }
 
-        public async Task WriteBytesEntryAsync(string name, byte[] data, bool store, CompressionLevel level, int alignStored = 4, CancellationToken ct = default)
+        public async Task WriteBytesEntryAsync(string name, byte[] data, bool store, CompressionLevel level, int alignStored = 4, uint externalAttributes = 0, Action<long>? onBytesProcessed = null, CancellationToken ct = default)
         {
             byte[] nameBytes = Encoding.UTF8.GetBytes(name);
             uint crc = ComputeCrc32(data);
@@ -143,6 +144,7 @@ public static class RawZipRebuilder
             {
                 method = 0;
                 payload = data;
+                onBytesProcessed?.Invoke(data.Length);
             }
             else
             {
@@ -159,7 +161,8 @@ public static class RawZipRebuilder
                         await ds.WriteAsync(data.AsMemory(offset, len), ct);
                         offset += len;
                         sinceYield += len;
-                        if (OperatingSystem.IsBrowser() && sinceYield >= 2 * 1024 * 1024)
+                        onBytesProcessed?.Invoke(len);
+                        if (OperatingSystem.IsBrowser() && sinceYield >= 1 * 1024 * 1024)
                         {
                             sinceYield = 0;
                             await Task.Delay(1, ct);
@@ -181,10 +184,10 @@ public static class RawZipRebuilder
             WriteLocalHeader(nameBytes, method, 0, 0x5421, crc, (uint)payload.Length, (uint)data.Length, extraPad);
             await _out.WriteAsync(payload, ct);
 
-            _writtenEntries.Add(new CentralEntry(name, nameBytes, method, 0, 0x5421, crc, (uint)payload.Length, (uint)data.Length, 0, localOffset));
+            _writtenEntries.Add(new CentralEntry(name, nameBytes, method, 0, 0x5421, crc, (uint)payload.Length, (uint)data.Length, externalAttributes, localOffset));
         }
 
-        public async Task WriteFileEntryAsync(string name, string filePath, bool store, CompressionLevel level, int alignStored = 4, CancellationToken ct = default)
+        public async Task WriteFileEntryAsync(string name, string filePath, bool store, CompressionLevel level, int alignStored = 4, Action<long>? onBytesProcessed = null, CancellationToken ct = default)
         {
             byte[] nameBytes = Encoding.UTF8.GetBytes(name);
             uint localOffset = checked((uint)_out.Position);
@@ -216,6 +219,7 @@ public static class RawZipRebuilder
                     await _out.WriteAsync(_copyBuf.AsMemory(0, read), ct);
                     uncompSize += read;
                     bytesSinceYield += read;
+                    onBytesProcessed?.Invoke(read);
                     if (OperatingSystem.IsBrowser() && bytesSinceYield >= 2 * 1024 * 1024)
                     {
                         bytesSinceYield = 0;
@@ -233,6 +237,7 @@ public static class RawZipRebuilder
                     await ds.WriteAsync(_copyBuf.AsMemory(0, read), ct);
                     uncompSize += read;
                     bytesSinceYield += read;
+                    onBytesProcessed?.Invoke(read);
                     if (OperatingSystem.IsBrowser() && bytesSinceYield >= 1 * 1024 * 1024)
                     {
                         bytesSinceYield = 0;

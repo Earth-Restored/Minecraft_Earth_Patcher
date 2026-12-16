@@ -1,47 +1,171 @@
-@using MCEPatcher.Blazor
-@using MCEPatcher.Blazor.Components
 @inject HttpClient Http
+@inject McePatcherJsInterop JsInterop
+@inject McePatcherWasmService PatcherService
+@implements IDisposable
 
-<main style="font-family: system-ui, sans-serif; max-width: 720px; margin: 2rem auto; padding: 0 1rem;">
+<main style="font-family: system-ui, sans-serif; max-width: 720px; margin: 2rem auto; padding: 0 1rem; display: flex; flex-direction: column; gap: 1rem;">
     <h1>Minecraft Earth Patcher</h1>
 
-    <div style="display: grid; grid-template-columns: auto 1fr; gap: 0.5rem 0.75rem; margin-bottom: 1rem; align-items: center;">
+    <div style="display: grid; grid-template-columns: auto 1fr; gap: 0.5rem 0.75rem; align-items: center;">
         <label>Locator:</label>
         <div style="display: flex; gap: 0.5rem;">
-            <select @bind="_locatorProtocol">
+            <select @bind="_locatorProtocol" disabled="@PatcherService.IsRunning">
                 <option value="@PatchProtocol.Http">http://</option>
                 <option value="@PatchProtocol.Https">https://</option>
             </select>
-            <input style="flex: 1;" @bind="_locatorHostname" @bind:event="oninput" />
+            <input style="flex: 1;" @bind="_locatorHostname" @bind:event="oninput" disabled="@PatcherService.IsRunning" placeholder="127.0.0.1:8080" />
         </div>
 
         <label>Login / Auth:</label>
         <div style="display: flex; gap: 0.5rem;">
-            <select @bind="_loginProtocol">
+            <select @bind="_loginProtocol" disabled="@PatcherService.IsRunning">
                 <option value="@PatchProtocol.Http">http://</option>
                 <option value="@PatchProtocol.Https">https://</option>
             </select>
-            <input style="flex: 1;" @bind="_loginHostname" @bind:event="oninput" />
+            <input style="flex: 1;" @bind="_loginHostname" @bind:event="oninput" disabled="@PatcherService.IsRunning" placeholder="127.0.0.1:8088" />
         </div>
     </div>
 
-    <McePatcher
-        LocatorProtocol="@_locatorProtocol"
-        LocatorHostname="@_locatorHostname"
-        LoginServerProtocol="@_loginProtocol"
-        LoginServerHostname="@_loginHostname"
-        AppName="Solace"
-        AppNameShort="Solace"
-        PackageName="com.github.earth_restored.solace"
-        ArCoreArchiveStreamProvider="GetArCoreArchiveAsync" />
+    <div style="display: flex; gap: 0.5rem;">
+        <button type="button" disabled="@PatcherService.IsRunning" @onclick='() => _mode = "apk"'>Android (.apk)</button>
+        <button type="button" disabled="@PatcherService.IsRunning" @onclick='() => _mode = "ipa"'>iOS (.ipa)</button>
+    </div>
+
+    @if (_mode == "apk")
+    {
+        <div>
+            <label>APK: <input type="file" accept=".apk,application/vnd.android.package-archive" disabled="@PatcherService.IsRunning" @ref="_apkInput" @onchange="OnApkSelectedAsync" /></label>
+        </div>
+        <div>
+            <label>Resource Pack (optional): <input type="file" accept=".zip,application/zip" disabled="@PatcherService.IsRunning" @ref="_rpInput" @onchange="OnResourcePackSelectedAsync" /></label>
+        </div>
+        <div>
+            <label><input type="checkbox" @bind="_android15Plus" disabled="@PatcherService.IsRunning" /> Android 15+ (16 KB page size)</label>
+        </div>
+    }
+    else
+    {
+        <div>
+            <label>IPA: <input type="file" accept=".ipa" disabled="@PatcherService.IsRunning" @ref="_ipaInput" @onchange="OnIpaSelectedAsync" /></label>
+        </div>
+    }
+
+    <div style="display: flex; gap: 0.5rem;">
+        <button type="button" disabled="@(!CanStart)" @onclick="StartPatchAsync">
+            @(PatcherService.IsRunning ? "Patching..." : $"Patch {(_mode == "apk" ? "APK" : "IPA")}")
+        </button>
+
+        @if (PatcherService.HasPendingDownload && !PatcherService.IsRunning)
+        {
+            <button type="button" @onclick="DownloadOutputAsync">
+                Download @(_mode == "apk" ? "Solace.apk" : "Solace.ipa")
+            </button>
+        }
+    </div>
+
+    @foreach (var step in PatcherService.Steps)
+    {
+        <details open="@step.IsExpanded" style="border: 1px solid #ccc; border-radius: 6px; padding: 0.5rem 0.75rem;">
+            <summary style="cursor: pointer; font-weight: 500;">
+                @(step.IsRunning ? "⏳" : step.IsSucceeded ? "✓" : "✕") @step.Title
+                <span style="opacity: 0.7; margin-left: 0.5rem;">@step.StatusText</span>
+            </summary>
+            @if (step.IsRunning && step.HasProgress)
+            {
+                <progress style="width: 100%; margin-top: 0.4rem;" value="@step.Progress" max="1"></progress>
+            }
+            @if (step.HasLogs)
+            {
+                <pre style="max-height: 180px; overflow: auto; font-size: 0.78rem; margin: 0.5rem 0 0;">@step.GetLogText()</pre>
+            }
+        </details>
+    }
+
+    @if (PatcherService.IsFinished && !string.IsNullOrEmpty(PatcherService.ErrorMessage))
+    {
+        <div style="color: #dc2626; font-weight: 600;">@PatcherService.ErrorMessage</div>
+    }
+
+    @if (_mode == "apk")
+    {
+        <div style="font-size: 0.8rem; opacity: 0.75;">
+            <a href="https://cheerpj.com" target="_blank" rel="noopener noreferrer">Built with CheerpJ</a>
+        </div>
+    }
 </main>
 
 @code {
+    private string _mode = "apk";
     private PatchProtocol _locatorProtocol = PatchProtocol.Http;
     private string _locatorHostname = "127.0.0.1:8080";
     private PatchProtocol _loginProtocol = PatchProtocol.Http;
     private string _loginHostname = "127.0.0.1:8088";
+    private bool _android15Plus = true;
 
-    private Task<Stream> GetArCoreArchiveAsync(CancellationToken ct)
-        => Http.GetStreamAsync("/api/arcore.aar", ct);
+    private ElementReference _apkInput;
+    private ElementReference _rpInput;
+    private ElementReference _ipaInput;
+
+    private SelectedBrowserFile? _selectedApk;
+    private SelectedBrowserFile? _selectedResourcePack;
+    private SelectedBrowserFile? _selectedIpa;
+
+    private bool CanStart => !PatcherService.IsRunning
+        && !string.IsNullOrWhiteSpace(_locatorHostname)
+        && !string.IsNullOrWhiteSpace(_loginHostname)
+        && (_mode == "apk" ? _selectedApk is not null : _selectedIpa is not null);
+
+    protected override void OnInitialized()
+    {
+        PatcherService.StateChanged += OnStateChanged;
+    }
+
+    private void OnStateChanged() => _ = InvokeAsync(StateHasChanged);
+
+    private async Task OnApkSelectedAsync()
+    {
+        if (_selectedApk is not null) await JsInterop.ReleaseFileHandleAsync(_selectedApk.HandleId);
+        _selectedApk = await JsInterop.CaptureInputFileAsync(_apkInput);
+    }
+
+    private async Task OnResourcePackSelectedAsync()
+    {
+        if (_selectedResourcePack is not null) await JsInterop.ReleaseFileHandleAsync(_selectedResourcePack.HandleId);
+        _selectedResourcePack = await JsInterop.CaptureInputFileAsync(_rpInput);
+    }
+
+    private async Task OnIpaSelectedAsync()
+    {
+        if (_selectedIpa is not null) await JsInterop.ReleaseFileHandleAsync(_selectedIpa.HandleId);
+        _selectedIpa = await JsInterop.CaptureInputFileAsync(_ipaInput);
+    }
+
+    private async Task StartPatchAsync()
+    {
+        var config = new WasmServerConfig
+        {
+            LocatorProtocol = _locatorProtocol,
+            LocatorHostname = _locatorHostname,
+            LoginServerProtocol = _loginProtocol,
+            LoginServerHostname = _loginHostname,
+            AppName = "Solace",
+            AppNameShort = "Solace",
+            PackageName = "com.github.earth_restored.solace",
+            AndroidOSVersion = _android15Plus ? 15 : 14,
+            ArCoreArchiveStreamProvider = ct => Http.GetStreamAsync("/api/arcore.aar", ct)
+        };
+
+        if (_mode == "apk")
+            await PatcherService.PatchApkAsync(_selectedApk!, _selectedResourcePack, config);
+        else
+            await PatcherService.PatchIpaAsync(_selectedIpa!, config);
+    }
+
+    private Task DownloadOutputAsync()
+        => PatcherService.TriggerDownloadAsync(_mode == "apk" ? "Solace.apk" : "Solace.ipa");
+
+    public void Dispose()
+    {
+        PatcherService.StateChanged -= OnStateChanged;
+    }
 }

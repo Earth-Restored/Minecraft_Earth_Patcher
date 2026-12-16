@@ -6,24 +6,68 @@ let initialized = false;
 let cachedLib = null;
 let bridgeClass = null;
 
+function postLog(message, level = "Information") {
+    self.postMessage({ type: "log", message, level });
+}
+
+function postProgress(fraction) {
+    self.postMessage({ type: "progress", fraction });
+}
+
+async function prefetchWithProgress(url, label, startFrac, endFrac) {
+    try {
+        const res = await fetch(url);
+        if (!res.ok || !res.body) return;
+        const total = Number(res.headers.get("content-length") || 0);
+        const reader = res.body.getReader();
+        let received = 0;
+        let lastPct = -1;
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            received += value.byteLength;
+            if (total > 0) {
+                const ratio = Math.min(1, received / total);
+                const pct = Math.floor(ratio * 100);
+                if (pct !== lastPct) {
+                    lastPct = pct;
+                    postProgress(startFrac + ratio * (endFrac - startFrac));
+                }
+            }
+        }
+        postLog(`Downloaded ${label} (${(received / (1024 * 1024)).toFixed(1)} MB).`);
+    } catch {
+        // Non-fatal: CheerpJ will still fetch normally
+    }
+}
+
 async function ensureInit(loaderUrl, jarUrl) {
     if (initialized) return;
 
-    self.postMessage({ type: "log", message: "Loading CheerpJ runtime..." });
-    importScripts(loaderUrl || "https://cjrtnc.leaningtech.com/5.0/loader.js");
+    const effectiveLoader = loaderUrl || "https://cjrtnc.leaningtech.com/5.0/loader.js";
+    postLog("Loading CheerpJ runtime...");
+    postProgress(0.05);
+    importScripts(effectiveLoader);
 
+    // Pre-fetch the WasmBridge JAR into browser HTTP cache with real download progress
+    await prefetchWithProgress(jarUrl, "WasmBridge JAR", 0.10, 0.70);
+
+    postLog("Initializing CheerpJ Java 11 runtime...");
+    postProgress(0.75);
     await cheerpjInit({
         version: 11,
         status: "none"
     });
 
     const fullJarPath = jarUrl.startsWith("/app/") ? jarUrl : `/app${jarUrl.startsWith("/") ? "" : "/"}${jarUrl}`;
-    self.postMessage({ type: "log", message: `Loading WasmBridge JAR (${fullJarPath})...` });
+    postLog(`Loading WasmBridge library (${fullJarPath})...`);
+    postProgress(0.90);
     cachedLib = await cheerpjRunLibrary(fullJarPath);
     bridgeClass = await cachedLib.com.github.earth_restored.mcepcatcher.wasm.WasmBridge;
 
+    postProgress(1.0);
     initialized = true;
-    self.postMessage({ type: "log", message: "CheerpJ WasmBridge ready." });
+    postLog("CheerpJ WasmBridge ready.");
 }
 
 self.onmessage = async (event) => {
@@ -32,6 +76,12 @@ self.onmessage = async (event) => {
 
     try {
         switch (msg.action) {
+            case "init": {
+                await ensureInit(msg.loaderUrl, msg.jarUrl);
+                self.postMessage({ id, ok: true });
+                break;
+            }
+
             case "decodeCompiled": {
                 await ensureInit(msg.loaderUrl, msg.jarUrl);
                 cheerpOSAddStringFile("/str/mini.apk", msg.miniApkBytes);
@@ -61,7 +111,7 @@ self.onmessage = async (event) => {
                 const FileClass = await cachedLib.java.io.File;
 
                 const entries = Object.entries(patchedFiles);
-                self.postMessage({ type: "log", message: `Staging ${entries.length} modified text/smali files into CheerpJ...` });
+                postLog(`Staging ${entries.length} modified text/smali files into CheerpJ...`);
                 for (const [rel, bytes] of entries) {
                     const srcPath = `/str/patch_in_${rel.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
                     const dstPath = `/files/decoded/${rel}`;
@@ -78,7 +128,7 @@ self.onmessage = async (event) => {
                     await FilesClass.write(dstNio, allBytes, []);
                 }
 
-                self.postMessage({ type: "log", message: "Re-encoding AndroidManifest/resources.arsc and reassembling classes.dex..." });
+                postLog("Re-encoding AndroidManifest/resources.arsc and reassembling classes.dex...");
                 const ok = await bridgeClass.encodeCompiled("/str/mini.apk", "/files/decoded", "/files/encoded");
                 if (!ok) {
                     throw new Error("WasmBridge.encodeCompiled returned false.");

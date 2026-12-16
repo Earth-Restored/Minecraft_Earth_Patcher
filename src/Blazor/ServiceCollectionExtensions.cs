@@ -7,7 +7,7 @@ public static class ServiceCollectionExtensions
     public static IServiceCollection AddMcePatcher(this IServiceCollection services)
     {
         services.AddScoped<McePatcherJsInterop>();
-        services.AddScoped<IMcePatcherWasmService, McePatcherWasmService>();
+        services.AddScoped<McePatcherWasmService>();
         return services;
     }
 }

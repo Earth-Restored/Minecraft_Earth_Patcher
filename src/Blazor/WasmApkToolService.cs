@@ -19,8 +19,11 @@ public sealed class WasmApkToolService : IApkToolService
         _config = config;
     }
 
-    public Task EnsurePrerequisitesAsync(ApkProcessor.Options options, CancellationToken cancellationToken = default)
-        => Task.CompletedTask;
+    public async Task EnsurePrerequisitesAsync(ApkProcessor.Options options, CancellationToken cancellationToken = default)
+    {
+        PatchProgress.BeginStep("Initializing CheerpJ & WasmBridge");
+        await _js.InitWorkerAsync(_config, cancellationToken);
+    }
 
     public Task<bool> DecodeAsync(FileInfo inputApk, DirectoryInfo decodedDir, CancellationToken cancellationToken = default)
         => DecodeAsync(inputApk, decodedDir, Array.Empty<string>(), cancellationToken);
@@ -28,7 +31,10 @@ public sealed class WasmApkToolService : IApkToolService
     public async Task<bool> DecodeAsync(FileInfo inputApk, DirectoryInfo decodedDir, IReadOnlyCollection<string> targetFiles, CancellationToken cancellationToken = default)
     {
         if (decodedDir.Exists)
+        {
             decodedDir.Delete(true);
+        }
+
         decodedDir.Create();
 
         _compiledTargets.Clear();
@@ -164,9 +170,43 @@ public sealed class WasmApkToolService : IApkToolService
     public Task<bool> SignAsync(FileInfo apkFile, DirectoryInfo outputDir, CancellationToken cancellationToken = default)
         => Task.FromResult(true);
 
-    public Task<bool> PatchPageSizeAsync(DirectoryInfo decodedDir, CancellationToken cancellationToken = default)
+    public async Task<bool> PatchPageSizeAsync(DirectoryInfo decodedDir, CancellationToken cancellationToken = default)
     {
-        Log.Warning("Skipping ELF 16KB page-size patch in WASM prototype (Android 15+ patchelf.wasm not bundled yet).");
-        return Task.FromResult(true);
+        var libsDir = Path.Combine(decodedDir.FullName, "lib", "arm64-v8a");
+
+        // Inspect target native libraries straight from the input APK stream (reads only the ELF header +
+        // program headers, ~1 KB) and only extract/patch a library if a PT_LOAD segment actually has p_align < 16 KB.
+        // This keeps untouched .so files (like 117 MB libgenoa.so) eligible for zero-recompression raw-copy.
+        using (var inZip = ZipFile.OpenRead(_localInputApkPath))
+        {
+            foreach (var fileName in ElfPageSizePatcher.TargetLibraries)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var dest = Path.Combine(libsDir, fileName);
+                if (File.Exists(dest))
+                {
+                    await ElfPageSizePatcher.PatchFileAsync(dest, cancellationToken);
+                    continue;
+                }
+
+                var entry = inZip.GetEntry($"lib/arm64-v8a/{fileName}");
+                if (entry is null) continue;
+
+                bool needsPatch;
+                await using (var s = entry.Open())
+                {
+                    needsPatch = await ElfPageSizePatcher.NeedsPatchingAsync(s, cancellationToken);
+                }
+
+                if (needsPatch)
+                {
+                    Directory.CreateDirectory(libsDir);
+                    entry.ExtractToFile(dest, overwrite: true);
+                    await ElfPageSizePatcher.PatchFileAsync(dest, cancellationToken);
+                }
+            }
+        }
+
+        return true;
     }
 }

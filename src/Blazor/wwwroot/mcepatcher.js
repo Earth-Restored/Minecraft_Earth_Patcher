@@ -17,7 +17,13 @@ function ensureWorker(workerUrl) {
         const msg = event.data;
         if (msg.type === "log") {
             if (logCallbackRef) {
-                logCallbackRef.invokeMethodAsync("OnWorkerLog", msg.message);
+                logCallbackRef.invokeMethodAsync("OnWorkerLog", msg.message, msg.level || "Information");
+            }
+            return;
+        }
+        if (msg.type === "progress") {
+            if (logCallbackRef) {
+                logCallbackRef.invokeMethodAsync("OnWorkerProgress", msg.fraction);
             }
             return;
         }
@@ -79,6 +85,14 @@ export async function readFileChunk(handleId, offset, length) {
 
 // Staged small files (~10 MB total) exchanged with the CheerpJ worker
 let workerFiles = {};
+
+export async function initWorker(loaderUrl, jarUrl, workerUrl) {
+    await callWorker({
+        action: "init",
+        loaderUrl,
+        jarUrl
+    }, workerUrl);
+}
 
 export async function decodeCompiledInWorker(miniApkBytes, targetFilesSpec, loaderUrl, jarUrl, workerUrl) {
     const res = await callWorker({

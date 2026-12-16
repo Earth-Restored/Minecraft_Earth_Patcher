@@ -217,50 +217,71 @@ public static class IpaProcessor
         if (plistText is not null)
             patchedBuffers[plistEntryName] = new UTF8Encoding(false).GetBytes(plistText);
 
-        // Write a new archive instead of updating a copy of the original in place.
-        int totalEntries = inZip.Entries.Count;
-        int processed = 0;
-        using (var outZip = new ZipArchive(outIpaStream, ZipArchiveMode.Create, leaveOpen: true))
+        // Dispose ZipArchive reader and use RawZipRebuilder so ~8,153 untouched entries are raw-copied verbatim
+        // (zero inflate/deflate) while only the 3 patched files are re-compressed, preserving ExternalAttributes.
+        inZip.Dispose();
+
+        var rawEntries = RawZipRebuilder.ReadCentralDirectory(inIpaStream);
+        var writer = new RawZipRebuilder.Writer(outIpaStream);
+        var compressLevel = OperatingSystem.IsBrowser() ? CompressionLevel.Fastest : CompressionLevel.Optimal;
+
+        long totalWeight = 0;
+        foreach (var e in rawEntries)
         {
-            foreach (var entry in inZip.Entries)
+            if (options.RemoveDrm
+                && e.Name.StartsWith(appEntryPrefix, StringComparison.OrdinalIgnoreCase)
+                && (IsDirectChildEntry(e.Name, appEntryPrefix, "_CodeSignature")
+                    || IsDirectChildEntry(e.Name, appEntryPrefix, "SC_Info")
+                    || IsDirectChildEntry(e.Name, appEntryPrefix, "Zachary@Cracks")))
+                continue;
+
+            totalWeight += patchedBuffers.TryGetValue(e.Name, out var pb) ? pb.Length * 4L : e.CompressedSize;
+        }
+        if (totalWeight <= 0) totalWeight = 1;
+
+        long doneWeight = 0;
+        double lastReported = -1;
+        void ReportBytes(long bytes, int multiplier)
+        {
+            doneWeight += bytes * multiplier;
+            double frac = Math.Min(1.0, (double)doneWeight / totalWeight);
+            if (frac - lastReported >= 0.005)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                if (options.RemoveDrm
-                    && entry.FullName.StartsWith(appEntryPrefix, StringComparison.OrdinalIgnoreCase)
-                    && (IsDirectChildEntry(entry.FullName, appEntryPrefix, "_CodeSignature")
-                        || IsDirectChildEntry(entry.FullName, appEntryPrefix, "SC_Info")
-                        || IsDirectChildEntry(entry.FullName, appEntryPrefix, "Zachary@Cracks")))
-                {
-                    processed++;
-                    continue;
-                }
-
-                var newEntry = outZip.CreateEntry(entry.FullName, CompressionLevel.Optimal);
-                newEntry.ExternalAttributes = entry.ExternalAttributes;
-                newEntry.LastWriteTime = entry.LastWriteTime;
-
-                if (!entry.FullName.EndsWith('/'))
-                {
-                    using var entryStream = newEntry.Open();
-                    if (patchedBuffers.TryGetValue(entry.FullName, out var buf))
-                    {
-                        await entryStream.WriteAsync(buf, cancellationToken);
-                    }
-                    else
-                    {
-                        using var sourceStream = entry.Open();
-                        await sourceStream.CopyToAsync(entryStream, cancellationToken);
-                    }
-                }
-
-                processed++;
-                if (processed % 200 == 0 || processed == totalEntries)
-                {
-                    PatchProgress.ReportProgress((double)processed / totalEntries);
-                }
+                lastReported = frac;
+                PatchProgress.ReportProgress(frac);
             }
         }
+
+        int processed = 0;
+        foreach (var entry in rawEntries)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (options.RemoveDrm
+                && entry.Name.StartsWith(appEntryPrefix, StringComparison.OrdinalIgnoreCase)
+                && (IsDirectChildEntry(entry.Name, appEntryPrefix, "_CodeSignature")
+                    || IsDirectChildEntry(entry.Name, appEntryPrefix, "SC_Info")
+                    || IsDirectChildEntry(entry.Name, appEntryPrefix, "Zachary@Cracks")))
+            {
+                continue;
+            }
+
+            if (patchedBuffers.TryGetValue(entry.Name, out var buf))
+            {
+                await writer.WriteBytesEntryAsync(entry.Name, buf, store: false, compressLevel, alignStored: 1, externalAttributes: entry.ExternalAttributes, onBytesProcessed: b => ReportBytes(b, 4), ct: cancellationToken);
+            }
+            else
+            {
+                await writer.CopyRawEntryAsync(inIpaStream, entry, alignStored: 1, onBytesProcessed: b => ReportBytes(b, 1), ct: cancellationToken);
+            }
+
+            processed++;
+            if (OperatingSystem.IsBrowser() && processed % 200 == 0)
+                await Task.Delay(1, cancellationToken);
+        }
+
+        writer.Finish();
+        PatchProgress.ReportProgress(1.0);
 
         Log.Warning("The patched IPA is not signed. Sign it with the keychain access groups <TEAMID>.com.microsoft.xal and " +
             "<TEAMID>.com.microsoft.adalcache in its entitlements, or Xbox sign-in fails before it sends any request. See the README for details.");

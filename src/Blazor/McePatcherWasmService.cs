@@ -1,57 +1,127 @@
 using MCEPatcher.Core;
 using Serilog;
+using Serilog.Events;
 
 namespace MCEPatcher.Blazor;
 
-public interface IMcePatcherWasmService
+public sealed class McePatcherWasmService : IDisposable
 {
-    event Action<string>? StepChanged;
-    event Action<double>? ProgressChanged;
-    event Action<string>? LogReceived;
-
-    Task<bool> PatchApkAsync(
-        SelectedBrowserFile apkFile,
-        SelectedBrowserFile? resourcePackFile,
-        WasmServerConfig config,
-        string outputFileName = "Solace.apk",
-        CancellationToken cancellationToken = default);
-
-    Task<bool> PatchIpaAsync(
-        SelectedBrowserFile ipaFile,
-        WasmServerConfig config,
-        string outputFileName = "Solace.ipa",
-        CancellationToken cancellationToken = default);
-
-    Task TriggerDownloadAsync(string fileName);
-}
-
-public sealed class McePatcherWasmService : IMcePatcherWasmService, IDisposable
-{
+    private static bool _serilogConfigured;
     private readonly McePatcherJsInterop _js;
+    private readonly List<WasmPatchStep> _steps = [];
+    private WasmPatchStep? _currentStep;
 
-    public event Action<string>? StepChanged;
-    public event Action<double>? ProgressChanged;
-    public event Action<string>? LogReceived;
+    public IReadOnlyList<WasmPatchStep> Steps => _steps;
+    public bool IsRunning { get; private set; }
+    public bool IsFinished { get; private set; }
+    public bool IsSuccess { get; private set; }
+    public bool HasPendingDownload { get; private set; }
+    public string? ErrorMessage { get; private set; }
+
+    public event Action? StateChanged;
 
     public McePatcherWasmService(McePatcherJsInterop js)
     {
         _js = js;
+        EnsureSerilogSink();
+
         _js.WorkerLogReceived += HandleWorkerLog;
+        _js.WorkerProgressReceived += HandleProgressChanged;
+        WasmSerilogSink.LogEmitted += HandleSerilogLine;
         PatchProgress.StepStarted += HandleStepStarted;
         PatchProgress.ProgressChanged += HandleProgressChanged;
     }
 
-    private void HandleWorkerLog(string msg) => LogReceived?.Invoke(msg);
-    private void HandleStepStarted(string step) => StepChanged?.Invoke(step);
-    private void HandleProgressChanged(double progress) => ProgressChanged?.Invoke(progress);
+    private static void EnsureSerilogSink()
+    {
+        if (_serilogConfigured) return;
+        _serilogConfigured = true;
+        Log.Logger = new LoggerConfiguration()
+            .MinimumLevel.Debug()
+            .WriteTo.Sink(new WasmSerilogSink())
+            .CreateLogger();
+    }
+
+    private void HandleStepStarted(string title)
+    {
+        if (!IsRunning) return;
+        StartStep(title);
+    }
+
+    private void HandleProgressChanged(double fraction)
+    {
+        if (!IsRunning || _currentStep is null) return;
+        _currentStep.Progress = fraction;
+        StateChanged?.Invoke();
+    }
+
+    private void HandleWorkerLog(string message, LogEventLevel level)
+    {
+        if (!IsRunning) return;
+        (_currentStep ?? StartStep("Preparing")).AddLog(new WasmLogLine(message, level, DateTimeOffset.Now));
+        StateChanged?.Invoke();
+    }
+
+    private void HandleSerilogLine(WasmLogLine line)
+    {
+        if (!IsRunning) return;
+        (_currentStep ?? StartStep("Preparing")).AddLog(line);
+        StateChanged?.Invoke();
+    }
+
+    private WasmPatchStep StartStep(string title)
+    {
+        if (_currentStep is not null)
+        {
+            _currentStep.Complete(true);
+        }
+
+        var step = new WasmPatchStep(title);
+        _steps.Add(step);
+        _currentStep = step;
+        StateChanged?.Invoke();
+        return step;
+    }
+
+    private void BeginRun()
+    {
+        _steps.Clear();
+        _currentStep = null;
+        IsRunning = true;
+        IsFinished = false;
+        IsSuccess = false;
+        HasPendingDownload = false;
+        ErrorMessage = null;
+        StateChanged?.Invoke();
+    }
+
+    private void FinishRun(bool success, string? errorMessage = null)
+    {
+        _currentStep?.Complete(success);
+        IsRunning = false;
+        IsFinished = true;
+        IsSuccess = success;
+        HasPendingDownload = success;
+        ErrorMessage = errorMessage;
+        StateChanged?.Invoke();
+    }
+
+    public async Task<bool> VerifyApkHashAsync(SelectedBrowserFile apkFile, Action<double>? onProgress = null, CancellationToken cancellationToken = default)
+        => string.Equals(await _js.ComputeFileSha256HexAsync(apkFile, onProgress, cancellationToken), ApkProcessor.ApkHash, StringComparison.OrdinalIgnoreCase);
+
+    public async Task<bool> VerifyResourcePackHashAsync(SelectedBrowserFile resourcePackFile, Action<double>? onProgress = null, CancellationToken cancellationToken = default)
+        => string.Equals(await _js.ComputeFileSha256HexAsync(resourcePackFile, onProgress, cancellationToken), ApkProcessor.ResourcePackHash, StringComparison.OrdinalIgnoreCase);
+
+    public async Task<bool> VerifyIpaHashAsync(SelectedBrowserFile ipaFile, Action<double>? onProgress = null, CancellationToken cancellationToken = default)
+        => string.Equals(await _js.ComputeFileSha256HexAsync(ipaFile, onProgress, cancellationToken), IpaProcessor.IpaHash, StringComparison.OrdinalIgnoreCase);
 
     public async Task<bool> PatchApkAsync(
         SelectedBrowserFile apkFile,
         SelectedBrowserFile? resourcePackFile,
         WasmServerConfig config,
-        string outputFileName = "Solace.apk",
         CancellationToken cancellationToken = default)
     {
+        BeginRun();
         var workRoot = Path.Combine(Path.GetTempPath(), $"mcep_apk_{Guid.NewGuid():N}");
         Directory.CreateDirectory(workRoot);
 
@@ -60,7 +130,7 @@ public sealed class McePatcherWasmService : IMcePatcherWasmService, IDisposable
             var localInApk = Path.Combine(workRoot, "input.apk");
             var localOutApk = Path.Combine(workRoot, "output.apk");
 
-            PatchProgress.BeginStep("Reading APK into browser storage");
+            PatchProgress.BeginStep("Reading APK");
             await _js.CopyBrowserFileToLocalPathAsync(apkFile, localInApk, p => PatchProgress.ReportProgress(p), cancellationToken);
 
             string? localResourcePackPath = null;
@@ -125,21 +195,25 @@ public sealed class McePatcherWasmService : IMcePatcherWasmService, IDisposable
 
             var toolService = new WasmApkToolService(_js, localInApk, config);
             bool ok = await ApkProcessor.Run(options, toolService);
-            if (ok)
+            if (!ok)
             {
-                // Delete input & decoded temp files before creating download Blob to keep peak RAM low
-                if (File.Exists(localInApk)) File.Delete(localInApk);
-                if (Directory.Exists(options.DecodedDir)) Directory.Delete(options.DecodedDir, true);
-
-                PatchProgress.BeginStep("Preparing download");
-                await _js.PrepareLocalFileForDownloadAsync(localOutApk, "application/vnd.android.package-archive", p => PatchProgress.ReportProgress(p), cancellationToken);
+                FinishRun(false, "APK patching failed. Expand the failed step for details.");
+                return false;
             }
-            return ok;
+
+            if (File.Exists(localInApk)) File.Delete(localInApk);
+            if (Directory.Exists(options.DecodedDir)) Directory.Delete(options.DecodedDir, true);
+
+            PatchProgress.BeginStep("Preparing download");
+            await _js.PrepareLocalFileForDownloadAsync(localOutApk, "application/vnd.android.package-archive", p => PatchProgress.ReportProgress(p), cancellationToken);
+
+            FinishRun(true);
+            return true;
         }
         catch (Exception ex)
         {
             Log.Error(ex, "APK patching failed in WASM");
-            LogReceived?.Invoke($"ERROR: {ex.Message}");
+            FinishRun(false, ex.Message);
             return false;
         }
         finally
@@ -158,9 +232,9 @@ public sealed class McePatcherWasmService : IMcePatcherWasmService, IDisposable
     public async Task<bool> PatchIpaAsync(
         SelectedBrowserFile ipaFile,
         WasmServerConfig config,
-        string outputFileName = "Solace.ipa",
         CancellationToken cancellationToken = default)
     {
+        BeginRun();
         var workRoot = Path.Combine(Path.GetTempPath(), $"mcep_ipa_{Guid.NewGuid():N}");
         Directory.CreateDirectory(workRoot);
 
@@ -169,7 +243,7 @@ public sealed class McePatcherWasmService : IMcePatcherWasmService, IDisposable
             var localInIpa = Path.Combine(workRoot, "input.ipa");
             var localOutIpa = Path.Combine(workRoot, "output.ipa");
 
-            PatchProgress.BeginStep("Reading IPA into browser storage");
+            PatchProgress.BeginStep("Reading IPA");
             await _js.CopyBrowserFileToLocalPathAsync(ipaFile, localInIpa, p => PatchProgress.ReportProgress(p), cancellationToken);
 
             var options = new IpaProcessor.Options
@@ -197,25 +271,29 @@ public sealed class McePatcherWasmService : IMcePatcherWasmService, IDisposable
                 SkinPackKey = config.SkinPackKey,
             };
 
-            await using var inStream = new FileStream(localInIpa, FileMode.Open, FileAccess.Read, FileShare.Read);
-            await using var outStream = new FileStream(localOutIpa, FileMode.Create, FileAccess.ReadWrite, FileShare.None);
+            await using (var inStream = new FileStream(localInIpa, FileMode.Open, FileAccess.Read, FileShare.Read))
+            await using (var outStream = new FileStream(localOutIpa, FileMode.Create, FileAccess.ReadWrite, FileShare.None))
+            {
+                bool ok = await IpaProcessor.RunAsync(inStream, outStream, options, cancellationToken);
+                if (!ok)
+                {
+                    FinishRun(false, "IPA patching failed. Expand the failed step for details.");
+                    return false;
+                }
+            }
 
-            bool ok = await IpaProcessor.RunAsync(inStream, outStream, options, cancellationToken);
-            if (!ok)
-                return false;
-
-            await outStream.FlushAsync(cancellationToken);
-            outStream.Close();
-            inStream.Close();
+            if (File.Exists(localInIpa)) File.Delete(localInIpa);
 
             PatchProgress.BeginStep("Preparing download");
             await _js.PrepareLocalFileForDownloadAsync(localOutIpa, "application/octet-stream", p => PatchProgress.ReportProgress(p), cancellationToken);
+
+            FinishRun(true);
             return true;
         }
         catch (Exception ex)
         {
             Log.Error(ex, "IPA patching failed in WASM");
-            LogReceived?.Invoke($"ERROR: {ex.Message}");
+            FinishRun(false, ex.Message);
             return false;
         }
         finally
@@ -234,9 +312,14 @@ public sealed class McePatcherWasmService : IMcePatcherWasmService, IDisposable
     public Task TriggerDownloadAsync(string fileName)
         => _js.TriggerPendingDownloadAsync(fileName);
 
+    public string GetAllLogsText()
+        => string.Join("\n\n", _steps.Select(s => $"===== {s.Title} =====\n{s.GetLogText()}"));
+
     public void Dispose()
     {
         _js.WorkerLogReceived -= HandleWorkerLog;
+        _js.WorkerProgressReceived -= HandleProgressChanged;
+        WasmSerilogSink.LogEmitted -= HandleSerilogLine;
         PatchProgress.StepStarted -= HandleStepStarted;
         PatchProgress.ProgressChanged -= HandleProgressChanged;
     }
