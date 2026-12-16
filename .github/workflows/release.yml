@@ -397,15 +397,17 @@ jobs:
         if: needs.prepare.outputs.should_upload_release == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
           RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
 
-          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+          if ! gh release view "$RELEASE_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
             CREATE_ARGS=(
               "$RELEASE_TAG"
+              --repo "$GH_REPO"
               --target "$COMMIT_SHA"
               --title "$RELEASE_TAG"
               --generate-notes
@@ -416,7 +418,7 @@ jobs:
             gh release create "${CREATE_ARGS[@]}"
           fi
 
-          gh release upload "$RELEASE_TAG" dist/* --clobber
+          gh release upload "$RELEASE_TAG" dist/* --repo "$GH_REPO" --clobber
 
   publish-nuget:
     needs: [prepare, pack-nuget]
