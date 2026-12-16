@@ -5,10 +5,17 @@
     <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <PackageId>MCEPatcher.Core</PackageId>
+    <PackageId>EarthRestored.MCEPatcher.Core</PackageId>
     <Description>Core APK and IPA patching library for Minecraft Earth.</Description>
+    <PackageTags>minecraft-earth;apk;ipa;patcher;android;ios</PackageTags>
+    <PackageProjectUrl>https://github.com/Earth-Restored/Minecraft_Earth_Patcher</PackageProjectUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
     <IsPackable>true</IsPackable>
   </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="BitcoderCZ.IO" Version="1.2.0" />

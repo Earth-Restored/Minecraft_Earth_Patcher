@@ -1,0 +1,412 @@
+name: Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (optional; defaults to <branch>-<short-sha>)"
+        required: false
+        type: string
+        default: ""
+      attach_to_release:
+        description: "Attach built archives and APKs to a GitHub Release for this tag (creates a release if missing)"
+        required: false
+        type: boolean
+        default: false
+      publish_nuget:
+        description: "Publish NuGet packages to NuGet.org via Trusted Publishing"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.release.tag_name || inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      semver: ${{ steps.meta.outputs.semver }}
+      package_version: ${{ steps.meta.outputs.package_version }}
+      channel: ${{ steps.meta.outputs.channel }}
+      android_version_code: ${{ steps.meta.outputs.android_version_code }}
+      android_display_version: ${{ steps.meta.outputs.android_display_version }}
+      should_upload_release: ${{ steps.meta.outputs.should_upload_release }}
+      should_publish_nuget: ${{ steps.meta.outputs.should_publish_nuget }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Compute and validate release metadata
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_IS_PRERELEASE: ${{ github.event.release.prerelease }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_ATTACH_TO_RELEASE: ${{ inputs.attach_to_release }}
+          INPUT_PUBLISH_NUGET: ${{ inputs.publish_nuget }}
+        run: |
+          set -euo pipefail
+
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          BRANCH_SAFE=$(printf '%s' "$REF_NAME" | tr '/_' '--' | tr -cd '[:alnum:].-')
+
+          if [ "$EVENT_NAME" = "release" ]; then
+            TAG="$RELEASE_TAG"
+            SHOULD_UPLOAD_RELEASE="true"
+            SHOULD_PUBLISH_NUGET="true"
+            if [ "$RELEASE_IS_PRERELEASE" = "true" ]; then
+              CHANNEL="prerelease"
+            else
+              CHANNEL="stable"
+            fi
+          else
+            if [ -n "$INPUT_TAG" ]; then
+              TAG="$INPUT_TAG"
+            else
+              TAG="${BRANCH_SAFE}-${SHORT_SHA}"
+            fi
+
+            SHOULD_UPLOAD_RELEASE="$INPUT_ATTACH_TO_RELEASE"
+            SHOULD_PUBLISH_NUGET="$INPUT_PUBLISH_NUGET"
+            CHANNEL="prerelease"
+          fi
+
+          if [[ ! "$TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
+            echo "::error::Invalid tag '$TAG'. Allowed characters: A-Z, a-z, 0-9, '.', '_', '-'."
+            exit 1
+          fi
+
+          STRIPPED="${TAG#v}"
+          STRIPPED="${STRIPPED#V}"
+
+          # Extract numeric X.Y.Z prefix for MSBuild AssemblyVersion
+          SEMVER=$(printf '%s' "$STRIPPED" | sed -nE 's/^([0-9]+\.[0-9]+\.[0-9]+).*/\1/p')
+          if [ -z "$SEMVER" ]; then
+            SEMVER="1.0.0"
+            PACKAGE_VERSION="1.0.0-${STRIPPED}"
+          else
+            PACKAGE_VERSION="$STRIPPED"
+          fi
+
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$SEMVER"
+          ANDROID_VERSION_CODE=$(( MAJOR * 10000 + MINOR * 100 + PATCH ))
+          if [ "$ANDROID_VERSION_CODE" -lt 1 ]; then
+            ANDROID_VERSION_CODE=1
+          fi
+
+          {
+            echo "tag=$TAG"
+            echo "semver=$SEMVER"
+            echo "package_version=$PACKAGE_VERSION"
+            echo "channel=$CHANNEL"
+            echo "android_version_code=$ANDROID_VERSION_CODE"
+            echo "android_display_version=$PACKAGE_VERSION"
+            echo "should_upload_release=$SHOULD_UPLOAD_RELEASE"
+            echo "should_publish_nuget=$SHOULD_PUBLISH_NUGET"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Release tag: $TAG (package: $PACKAGE_VERSION, semver: $SEMVER, androidCode: $ANDROID_VERSION_CODE, channel: $CHANNEL, upload: $SHOULD_UPLOAD_RELEASE, nuget: $SHOULD_PUBLISH_NUGET)"
+
+  build-desktop:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "11.0.x"
+
+      - name: Publish Desktop builds
+        shell: bash
+        env:
+          PACKAGE_VERSION: ${{ needs.prepare.outputs.package_version }}
+          RELEASE_SEMVER: ${{ needs.prepare.outputs.semver }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p desktop-dist
+
+          for RID in win-x64 win-arm64 linux-x64 linux-arm64 osx-x64 osx-arm64; do
+            echo "Publishing MCEPatcher_UI for ${RID}..."
+            TEMP_DIR=$(mktemp -d)
+            dotnet publish src/UI.Desktop/MCEPatcher.UI.Desktop.csproj \
+              -c Release \
+              -r "$RID" \
+              -o "$TEMP_DIR" \
+              --self-contained true \
+              -p:PublishSingleFile=true \
+              -p:IncludeNativeLibrariesForSelfExtract=true \
+              -p:PublishTrimmed=false \
+              -p:DebugType=None \
+              -p:DebugSymbols=false \
+              -p:Version="$RELEASE_SEMVER" \
+              -p:InformationalVersion="$RELEASE_TAG"
+
+            find "$TEMP_DIR" -type f -name "*.pdb" -delete
+            (cd "$TEMP_DIR" && zip -q -9 -r "${GITHUB_WORKSPACE}/desktop-dist/MCEPatcher_UI-${RID}-${PACKAGE_VERSION}.zip" .)
+            rm -rf "$TEMP_DIR"
+          done
+
+          ls -lh desktop-dist/
+
+      - name: Upload Desktop archives
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-builds
+          path: desktop-dist/
+          retention-days: 1
+          if-no-files-found: error
+
+  build-android:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "11.0.x"
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install Android workload
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! dotnet workload list | grep -q '^android[[:space:]]'; then
+            dotnet workload install android
+          fi
+
+      - name: Build AndroidBridge JAR
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd src/AndroidBridge && ./gradlew fatJar --no-daemon)
+
+      - name: Build Android APKs (arm64 and x64)
+        shell: bash
+        env:
+          PACKAGE_VERSION: ${{ needs.prepare.outputs.package_version }}
+          ANDROID_VERSION_CODE: ${{ needs.prepare.outputs.android_version_code }}
+          ANDROID_DISPLAY_VERSION: ${{ needs.prepare.outputs.android_display_version }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p android-dist
+
+          SIGN_ARGS=()
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > release.keystore
+            SIGN_ARGS+=(
+              -p:AndroidKeyStore=true
+              -p:AndroidSigningKeyStore="$(pwd)/release.keystore"
+              -p:AndroidSigningStorePass="$ANDROID_KEYSTORE_PASSWORD"
+              -p:AndroidSigningKeyAlias="$ANDROID_KEY_ALIAS"
+              -p:AndroidSigningKeyPass="$ANDROID_KEY_PASSWORD"
+            )
+          fi
+
+          for PAIR in "android-arm64:arm64" "android-x64:x64"; do
+            RID="${PAIR%%:*}"
+            LABEL="${PAIR##*:}"
+
+            dotnet publish src/UI.Android/MCEPatcher.UI.Android.csproj \
+              -c Release \
+              -r "$RID" \
+              -p:ApplicationVersion="$ANDROID_VERSION_CODE" \
+              -p:ApplicationDisplayVersion="$ANDROID_DISPLAY_VERSION" \
+              -p:EmbedAssembliesIntoApk=true \
+              "${SIGN_ARGS[@]}"
+
+            ANDROID_OUT="src/UI.Android/bin/Release/net11.0-android/${RID}"
+            APK_PATH=$(find "${ANDROID_OUT}/publish" -maxdepth 1 -name "*-Signed.apk" 2>/dev/null | head -n 1 || true)
+            if [ -z "$APK_PATH" ]; then
+              APK_PATH=$(find "${ANDROID_OUT}" -name "*-Signed.apk" 2>/dev/null | head -n 1 || true)
+            fi
+            if [ -z "$APK_PATH" ]; then
+              APK_PATH=$(find "${ANDROID_OUT}" -name "*.apk" 2>/dev/null | head -n 1 || true)
+            fi
+
+            if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
+              echo "::error::Could not locate built APK for ${RID}"
+              exit 1
+            fi
+
+            cp -f "$APK_PATH" "android-dist/MCEPatcher-${LABEL}-${PACKAGE_VERSION}.apk"
+          done
+
+          rm -f release.keystore
+          ls -lh android-dist/
+
+      - name: Upload Android APKs
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-apks
+          path: android-dist/
+          retention-days: 1
+          if-no-files-found: error
+
+  pack-nuget:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "11.0.x"
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Pack NuGet packages
+        shell: bash
+        env:
+          PACKAGE_VERSION: ${{ needs.prepare.outputs.package_version }}
+        run: |
+          set -euo pipefail
+          mkdir -p nupkgs
+
+          dotnet pack src/Core/MCEPatcher.Core.csproj \
+            -c Release \
+            -p:Version="$PACKAGE_VERSION" \
+            -o nupkgs
+
+          dotnet pack src/Blazor/MCEPatcher.Blazor.csproj \
+            -c Release \
+            -p:Version="$PACKAGE_VERSION" \
+            -p:ForceRebuildWasmBridge=true \
+            -o nupkgs
+
+          if ! unzip -l nupkgs/EarthRestored.MCEPatcher.Blazor.*.nupkg | grep -q "staticwebassets/mcepatcher-wasm-bridge.jar"; then
+            echo "::error::EarthRestored.MCEPatcher.Blazor.nupkg is missing staticwebassets/mcepatcher-wasm-bridge.jar"
+            exit 1
+          fi
+
+          ls -lh nupkgs/
+
+      - name: Upload NuGet packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: nuget-packages
+          path: nupkgs/
+          retention-days: 1
+          if-no-files-found: error
+
+  publish-release:
+    needs: [prepare, build-desktop, build-android, pack-nuget]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Desktop builds
+        uses: actions/download-artifact@v7
+        with:
+          name: desktop-builds
+          path: dist
+
+      - name: Download Android APKs
+        uses: actions/download-artifact@v7
+        with:
+          name: android-apks
+          path: dist
+
+      - name: Generate checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum MCEPatcher* > checksums.txt)
+          ls -lh dist/
+
+      - name: Upload combined release artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: mcepatcher-release-${{ needs.prepare.outputs.tag }}
+          path: dist/
+
+      - name: Attach assets to GitHub Release
+        if: needs.prepare.outputs.should_upload_release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            CREATE_ARGS=(
+              "$RELEASE_TAG"
+              --target "$COMMIT_SHA"
+              --title "$RELEASE_TAG"
+              --generate-notes
+            )
+            if [ "$RELEASE_CHANNEL" = "prerelease" ]; then
+              CREATE_ARGS+=(--prerelease)
+            fi
+            gh release create "${CREATE_ARGS[@]}"
+          fi
+
+          gh release upload "$RELEASE_TAG" dist/* --clobber
+
+  publish-nuget:
+    needs: [prepare, pack-nuget]
+    if: needs.prepare.outputs.should_publish_nuget == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "11.0.x"
+
+      - name: Download NuGet packages
+        uses: actions/download-artifact@v7
+        with:
+          name: nuget-packages
+          path: nupkgs
+
+      - name: NuGet Login (Trusted Publishing)
+        id: nuget-login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ vars.NUGET_USER || secrets.NUGET_USER }}
+
+      - name: Push packages to NuGet.org
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet nuget push "nupkgs/EarthRestored.MCEPatcher.Core.*.nupkg" \
+            --api-key "${{ steps.nuget-login.outputs.NUGET_API_KEY }}" \
+            --source https://api.nuget.org/v3/index.json \
+            --skip-duplicate
+          dotnet nuget push "nupkgs/EarthRestored.MCEPatcher.Blazor.*.nupkg" \
+            --api-key "${{ steps.nuget-login.outputs.NUGET_API_KEY }}" \
+            --source https://api.nuget.org/v3/index.json \
+            --skip-duplicate

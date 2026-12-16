@@ -163,6 +163,11 @@ public sealed class McePatcherWasmService : IDisposable
                 "add-arcore-apikey"
             };
 
+            if (config.LocatorProtocol == PatchProtocol.Http || config.LoginServerProtocol == PatchProtocol.Http)
+            {
+                patches.Add("allow-http");
+            }
+
             var variables = new List<string>
             {
                 $"locatorprotocol={locatorProto}://",

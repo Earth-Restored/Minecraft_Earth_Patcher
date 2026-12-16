@@ -4,10 +4,18 @@
     <TargetFramework>net11.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <PackageId>MCEPatcher.Blazor</PackageId>
-    <Description>Client-side Blazor WebAssembly APK and IPA patcher for Minecraft Earth (zero server upload).</Description>
+    <PackageId>EarthRestored.MCEPatcher.Blazor</PackageId>
+    <StaticWebAssetBasePath>_content/MCEPatcher.Blazor</StaticWebAssetBasePath>
+    <Description>Headless client-side Blazor WebAssembly APK and IPA patcher for Minecraft Earth (zero server upload).</Description>
+    <PackageTags>minecraft-earth;blazor;wasm;webassembly;apk;ipa;patcher</PackageTags>
+    <PackageProjectUrl>https://github.com/Earth-Restored/Minecraft_Earth_Patcher</PackageProjectUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
     <IsPackable>true</IsPackable>
   </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
 
   <ItemGroup>
     <SupportedPlatform Include="browser" />
@@ -21,7 +29,7 @@
     <ProjectReference Include="..\Core\MCEPatcher.Core.csproj" />
   </ItemGroup>
 
-  <Target Name="BuildWasmBridge" BeforeTargets="BeforeBuild;ResolveStaticWebAssetsInputs;GetStaticWebAssets">
+  <Target Name="BuildWasmBridge" BeforeTargets="BeforeBuild;AssignTargetPaths;ResolveStaticWebAssetsInputs;GetStaticWebAssets">
     <PropertyGroup>
       <_GradleWrapper Condition="$([MSBuild]::IsOSPlatform('Windows'))">..\AndroidBridge\gradlew.bat</_GradleWrapper>
       <_GradleWrapper Condition="!$([MSBuild]::IsOSPlatform('Windows'))">../AndroidBridge/gradlew</_GradleWrapper>
@@ -31,6 +39,10 @@
     <Copy SourceFiles="..\WasmBridge\build\libs\mcepatcher-wasm-bridge.jar"
           DestinationFiles="wwwroot\mcepatcher-wasm-bridge.jar"
           SkipUnchangedFiles="true" />
+    <ItemGroup>
+      <Content Remove="wwwroot\mcepatcher-wasm-bridge.jar" />
+      <Content Include="wwwroot\mcepatcher-wasm-bridge.jar" />
+    </ItemGroup>
   </Target>
 
 </Project>
