@@ -100,6 +100,14 @@ public sealed class McePatcherJsInterop : IAsyncDisposable
     public async Task<string> ComputeFileSha256HexAsync(SelectedBrowserFile file, Action<double>? onProgress = null, CancellationToken cancellationToken = default)
     {
         var module = await GetModuleAsync();
+
+        var nativeHex = await InvokeAsync<string?>(module, "computeFileSha256Hex", cancellationToken, file.HandleId);
+        if (!string.IsNullOrEmpty(nativeHex))
+        {
+            onProgress?.Invoke(1.0);
+            return nativeHex;
+        }
+
         using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
 
         var offset = 0L;
@@ -112,6 +120,7 @@ public sealed class McePatcherJsInterop : IAsyncDisposable
             sha.AppendData(chunk);
             offset += chunk.Length;
             onProgress?.Invoke(file.Size > 0 ? (double)offset / file.Size : 1.0);
+            await Task.Delay(1, cancellationToken);
         }
 
         return Convert.ToHexString(sha.GetHashAndReset());

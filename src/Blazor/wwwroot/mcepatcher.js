@@ -93,6 +93,27 @@ export function releaseFileHandle(handleId) {
     selectedFiles.delete(handleId);
 }
 
+export async function computeFileSha256Hex(handleId) {
+    if (!globalThis.crypto || !globalThis.crypto.subtle) {
+        return null;
+    }
+
+    const file = selectedFiles.get(handleId);
+    if (!file) {
+        throw new Error(`File handle '${handleId}' not found.`);
+    }
+
+    const buffer = await file.arrayBuffer();
+    const hashBuffer = await globalThis.crypto.subtle.digest("SHA-256", buffer);
+    const bytes = new Uint8Array(hashBuffer);
+    let hex = "";
+    for (let i = 0; i < bytes.length; i++) {
+        hex += bytes[i].toString(16).padStart(2, "0");
+    }
+
+    return hex.toUpperCase();
+}
+
 export async function readFileChunk(handleId, offset, length) {
     const file = selectedFiles.get(handleId);
     if (!file) {
