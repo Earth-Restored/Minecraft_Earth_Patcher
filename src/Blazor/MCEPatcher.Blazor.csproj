@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk.Razor">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PackageId>MCEPatcher.Blazor</PackageId>
+    <Description>Client-side Blazor WebAssembly APK and IPA patcher for Minecraft Earth (zero server upload).</Description>
+    <IsPackable>true</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <SupportedPlatform Include="browser" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Components.Web" Version="11.0.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Core\MCEPatcher.Core.csproj" />
+  </ItemGroup>
+
+  <Target Name="BuildWasmBridge" BeforeTargets="BeforeBuild;ResolveStaticWebAssetsInputs;GetStaticWebAssets">
+    <PropertyGroup>
+      <_GradleWrapper Condition="$([MSBuild]::IsOSPlatform('Windows'))">..\AndroidBridge\gradlew.bat</_GradleWrapper>
+      <_GradleWrapper Condition="!$([MSBuild]::IsOSPlatform('Windows'))">../AndroidBridge/gradlew</_GradleWrapper>
+    </PropertyGroup>
+    <Exec Command="$(_GradleWrapper) -p ../WasmBridge fatJar --no-daemon"
+          Condition="!Exists('../WasmBridge/build/libs/mcepatcher-wasm-bridge.jar') or '$(ForceRebuildWasmBridge)' == 'true'" />
+    <Copy SourceFiles="..\WasmBridge\build\libs\mcepatcher-wasm-bridge.jar"
+          DestinationFiles="wwwroot\mcepatcher-wasm-bridge.jar"
+          SkipUnchangedFiles="true" />
+  </Target>
+
+</Project>

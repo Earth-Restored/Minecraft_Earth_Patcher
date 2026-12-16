@@ -61,6 +61,9 @@ public static class ApkProcessor
 
         await toolService.EnsurePrerequisitesAsync(options);
 
+        var requiredFiles = Patcher.GetRequiredTargetFiles(patches, variables);
+        requiredFiles.Add("lib/arm64-v8a/libgenoa.so");
+
         if (options.SkipDecode)
         {
             Log.Information("Decoding skipped");
@@ -68,7 +71,7 @@ public static class ApkProcessor
         else
         {
             PatchProgress.BeginStep("Decompiling APK");
-            if (!await toolService.DecodeAsync(inApk, decodedDir))
+            if (!await toolService.DecodeAsync(inApk, decodedDir, requiredFiles))
             {
                 return false;
             }
@@ -99,14 +102,23 @@ public static class ApkProcessor
         if (!string.IsNullOrEmpty(options.ResourcePack))
         {
             PatchProgress.BeginStep("Applying resource pack");
-            if (!await ResourcePackPatcher.Patch(options))
+            var existingRpFiles = await toolService.GetExistingResourcePackFilesAsync(inApk);
+            if (!await ResourcePackPatcher.Patch(options, existingRpFiles))
             {
                 return false;
             }
         }
 
         PatchProgress.BeginStep("Updating ARCore libraries");
-        await ArCoreUpdater.UpdateArCoreLibs(decodedDir);
+        if (options.ArCoreArchiveStreamProvider is not null)
+        {
+            await using var arCoreStream = await options.ArCoreArchiveStreamProvider(CancellationToken.None);
+            await ArCoreUpdater.UpdateArCoreLibs(decodedDir, arCoreStream);
+        }
+        else
+        {
+            await ArCoreUpdater.UpdateArCoreLibs(decodedDir);
+        }
 
         if (options.AndroidOSVersion >= 15)
         {
@@ -199,5 +211,11 @@ public static class ApkProcessor
         public bool SkipBuild { get; init; }
 
         public bool SkipSign { get; init; }
+
+        /// <summary>
+        /// Optional provider returning a readable stream of the ARCore .aar (ZIP) archive.
+        /// When null, <see cref="ArCoreUpdater"/> reads from the default downloaded file.
+        /// </summary>
+        public Func<CancellationToken, Task<Stream>>? ArCoreArchiveStreamProvider { get; init; }
     }
 }

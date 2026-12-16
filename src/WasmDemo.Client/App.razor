@@ -1,0 +1,47 @@
+@using MCEPatcher.Blazor
+@using MCEPatcher.Blazor.Components
+@inject HttpClient Http
+
+<main style="font-family: system-ui, sans-serif; max-width: 720px; margin: 2rem auto; padding: 0 1rem;">
+    <h1>Minecraft Earth Patcher</h1>
+
+    <div style="display: grid; grid-template-columns: auto 1fr; gap: 0.5rem 0.75rem; margin-bottom: 1rem; align-items: center;">
+        <label>Locator:</label>
+        <div style="display: flex; gap: 0.5rem;">
+            <select @bind="_locatorProtocol">
+                <option value="@PatchProtocol.Http">http://</option>
+                <option value="@PatchProtocol.Https">https://</option>
+            </select>
+            <input style="flex: 1;" @bind="_locatorHostname" @bind:event="oninput" />
+        </div>
+
+        <label>Login / Auth:</label>
+        <div style="display: flex; gap: 0.5rem;">
+            <select @bind="_loginProtocol">
+                <option value="@PatchProtocol.Http">http://</option>
+                <option value="@PatchProtocol.Https">https://</option>
+            </select>
+            <input style="flex: 1;" @bind="_loginHostname" @bind:event="oninput" />
+        </div>
+    </div>
+
+    <McePatcher
+        LocatorProtocol="@_locatorProtocol"
+        LocatorHostname="@_locatorHostname"
+        LoginServerProtocol="@_loginProtocol"
+        LoginServerHostname="@_loginHostname"
+        AppName="Solace"
+        AppNameShort="Solace"
+        PackageName="com.github.earth_restored.solace"
+        ArCoreArchiveStreamProvider="GetArCoreArchiveAsync" />
+</main>
+
+@code {
+    private PatchProtocol _locatorProtocol = PatchProtocol.Http;
+    private string _locatorHostname = "127.0.0.1:8080";
+    private PatchProtocol _loginProtocol = PatchProtocol.Http;
+    private string _loginHostname = "127.0.0.1:8088";
+
+    private Task<Stream> GetArCoreArchiveAsync(CancellationToken ct)
+        => Http.GetStreamAsync("/api/arcore.aar", ct);
+}

@@ -1,0 +1,45 @@
+plugins {
+    id 'java'
+}
+
+group = 'com.github.earth_restored.mcepcatcher'
+version = '1.0.0'
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_11
+    targetCompatibility = JavaVersion.VERSION_11
+}
+
+repositories {
+    google()
+    mavenCentral()
+}
+
+dependencies {
+    implementation 'io.github.reandroid:ARSCLib:1.4.0'
+    implementation 'com.android.tools.smali:smali:3.0.10'
+    implementation 'com.android.tools.smali:smali-baksmali:3.0.10'
+}
+
+tasks.register('fatJar', Jar) {
+    dependsOn tasks.compileJava
+    archiveBaseName.set('mcepatcher-wasm-bridge')
+    archiveVersion.set('')
+    archiveClassifier.set('')
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+
+    manifest {
+        attributes 'Main-Class': 'com.github.earth_restored.mcepcatcher.wasm.WasmBridge'
+    }
+
+    from sourceSets.main.output
+    from '../AndroidBridge/src/main/resources'
+    from {
+        configurations.runtimeClasspath.collect { it.isDirectory() ? it : zipTree(it) }
+    }
+
+    exclude 'META-INF/*.SF'
+    exclude 'META-INF/*.DSA'
+    exclude 'META-INF/*.RSA'
+    exclude 'META-INF/INDEX.LIST'
+}

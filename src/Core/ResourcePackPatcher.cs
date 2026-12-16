@@ -9,7 +9,7 @@ namespace MCEPatcher.Core;
 internal static class ResourcePackPatcher
 {
 
-    public static async Task<bool> Patch(ApkProcessor.Options options)
+    public static async Task<bool> Patch(ApkProcessor.Options options, IEnumerable<string>? existingGenoaBaseRelativePaths = null)
     {
         if (!File.Exists(options.ResourcePack))
         {
@@ -48,6 +48,7 @@ internal static class ResourcePackPatcher
             (resourcePackFolder / new RelativeFile("manifest.json")).Delete(); // So it doesn't overwrite the existing one in genoa_base
 
             var resourcePackRoot = new AbsoluteDirectory(Path.GetFullPath(options.DecodedDir)) / "assets" / "resource_packs" / "genoa_base";
+            Directory.CreateDirectory(resourcePackRoot.Value);
             Log.Information(resourcePackFolder.Value + " " + resourcePackRoot.Value);
             resourcePackFolder.CopyContentsTo(resourcePackRoot, overwrite: true, recursive: true);
 
@@ -55,89 +56,94 @@ internal static class ResourcePackPatcher
 
             Log.Information("Patching resource pack json files");
 
-            Log.Information("Generating _ui_defs.json");
-
-            List<string> contents = [];
-            var uiDirectory = resourcePackRoot / "ui";
-            foreach (var file in uiDirectory.EnumerateFiles(SearchOption.AllDirectories))
+            var allRelativeFiles = new HashSet<string>(StringComparer.Ordinal);
+            if (existingGenoaBaseRelativePaths is not null)
             {
-                if (file.ExtensionSpan.Equals(".json", StringComparison.OrdinalIgnoreCase) &&
-                    file.NameSpan is not "_ui_defs.json")
+                foreach (var rel in existingGenoaBaseRelativePaths)
                 {
-                    var relativePath = file.RelativeTo(resourcePackRoot).Value.Replace('\\', '/');
-
-                    if (relativePath.StartsWith('/'))
-                    {
-                        relativePath = relativePath[1..];
-                    }
-
-                    if (relativePath.StartsWith("ui/animation/", StringComparison.Ordinal))
-                    {
-                        continue;
-                    }
-
-                    contents.Add(relativePath);
+                    var norm = rel.Replace('\\', '/').TrimStart('/');
+                    if (!string.IsNullOrEmpty(norm))
+                        allRelativeFiles.Add(norm);
                 }
             }
 
+            foreach (var file in resourcePackRoot.EnumerateFiles(SearchOption.AllDirectories))
+            {
+                var relativePath = file.RelativeTo(resourcePackRoot).Value.Replace('\\', '/').TrimStart('/');
+                if (!string.IsNullOrEmpty(relativePath))
+                    allRelativeFiles.Add(relativePath);
+            }
+
+            Log.Information("Generating _ui_defs.json");
+
+            List<string> contents = [];
+            foreach (var relativePath in allRelativeFiles)
+            {
+                if (!relativePath.StartsWith("ui/", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (relativePath.StartsWith("ui/animation/", StringComparison.Ordinal))
+                    continue;
+
+                if (!relativePath.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (Path.GetFileName(relativePath) is "_ui_defs.json")
+                    continue;
+
+                contents.Add(relativePath);
+            }
+
+            Directory.CreateDirectory((resourcePackRoot / "ui").Value);
             File.WriteAllText(
                 (resourcePackRoot / "ui" / "_ui_defs.json").Value,
                 JsonSerializer.Serialize(new Dictionary<string, IEnumerable<string>> { { "ui_defs", contents.Order() } }, CoreJsonSerializerContext.Default.DictionaryStringIEnumerableString),
                 Encoding.UTF8);
+            allRelativeFiles.Add("ui/_ui_defs.json");
 
             Log.Debug("Done");
 
             Log.Information("Generating textures_list.json");
 
             var textureTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-                {
-                    ".tga", ".tiff", ".png", ".jpg"
-                };
+            {
+                ".tga", ".tiff", ".png", ".jpg"
+            };
             contents.Clear();
 
-            foreach (var file in (resourcePackRoot / "textures").EnumerateFiles(SearchOption.AllDirectories))
+            foreach (var relativePath in allRelativeFiles)
             {
-                var extension = file.Extension;
+                if (!relativePath.StartsWith("textures/", StringComparison.OrdinalIgnoreCase))
+                    continue;
 
+                var extension = Path.GetExtension(relativePath);
                 if (textureTypes.Contains(extension))
                 {
-                    var fileWithoutExtension = file.Parent! / new RelativeFile(file.NameWithoutExtension);
-
-                    var relativePath = fileWithoutExtension.RelativeTo(resourcePackRoot).Value.Replace('\\', '/');
-
-                    if (relativePath.StartsWith('/'))
-                    {
-                        relativePath = relativePath[1..];
-                    }
-
-                    contents.Add(relativePath);
+                    var withoutExt = relativePath[..^extension.Length];
+                    contents.Add(withoutExt);
                 }
             }
 
+            Directory.CreateDirectory((resourcePackRoot / "textures").Value);
             File.WriteAllText(
                 (resourcePackRoot / "textures" / "textures_list.json").Value,
                 JsonSerializer.Serialize(contents, CoreJsonSerializerContext.Default.ListString),
                 Encoding.UTF8);
+            allRelativeFiles.Add("textures/textures_list.json");
 
             Log.Debug("Done");
 
             Log.Information("Generating contents.json");
 
-            var contents2 = new List<Dictionary<string, string>>();
+            allRelativeFiles.Add("contents.json");
+            var contents2 = new List<Dictionary<string, string>>(allRelativeFiles.Count);
 
-            foreach (var file in resourcePackRoot.EnumerateFiles(SearchOption.AllDirectories))
+            foreach (var relativePath in allRelativeFiles)
             {
-                var relativePath = file.RelativeTo(resourcePackRoot).Value.Replace("\\", "/");
-
-                if (relativePath.StartsWith('/'))
-                {
-                    relativePath = relativePath[1..];
-                }
-
                 contents2.Add(new Dictionary<string, string>
-                    {
-                        { "path", relativePath }
-                    });
+                {
+                    { "path", relativePath }
+                });
             }
 
             File.WriteAllText(

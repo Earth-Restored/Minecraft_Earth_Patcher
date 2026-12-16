@@ -17,7 +17,10 @@ public sealed class DesktopApkToolService : IApkToolService
             await DependencyDownloader.Download(PatchElf.DownloadUrl, PatchElf.FileName);
         }
 
-        await DependencyDownloader.Download(ArCoreUpdater.DownloadUrl, ArCoreUpdater.FileName);
+        if (options.ArCoreArchiveStreamProvider is null)
+        {
+            await DependencyDownloader.Download(ArCoreUpdater.DownloadUrl, ArCoreUpdater.FileName);
+        }
 
         if (!options.SkipSign)
         {

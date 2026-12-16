@@ -48,8 +48,7 @@ public sealed class PatchInfo
             catch (Exception exception)
             {
                 Log.Fatal($"Couldn't deserialize info for patch '{name}', ex: {exception}");
-                Environment.Exit(1);
-                return null;
+                throw new InvalidDataException($"Couldn't deserialize info for patch '{name}'.", exception);
             }
         }
         else
