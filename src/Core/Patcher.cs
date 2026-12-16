@@ -25,10 +25,7 @@ public sealed partial class Patcher
         _filesLocation = filesLocation;
     }
 
-    public static HashSet<string> GetRequiredTargetFiles(
-        IEnumerable<string> patchesNames,
-        Dictionary<string, string> variables,
-        string patchesLocation = "Patches")
+    public static HashSet<string> GetRequiredTargetFiles(IEnumerable<string> patchesNames, Dictionary<string, string> variables, string patchesLocation = "Patches")
     {
         var context = new PatchContext([], variables);
         var files = new HashSet<string>(StringComparer.Ordinal);
@@ -38,15 +35,19 @@ public sealed partial class Patcher
             foreach (var name in names)
             {
                 if (context.AppliedPatches.ContainsKey(name))
+                {
                     continue;
+                }
 
                 var infoPath = Path.Combine(patchesLocation, $"{name}.patch.info");
                 var info = PatchInfo.Load(infoPath, name);
 
-                foreach (var pre in info.Prerequisites)
+                foreach (var prerequisite in info.Prerequisites)
                 {
-                    if (!pre.Check(context, out var prereqs))
-                        Collect(prereqs);
+                    if (!prerequisite.Check(context, out var prerequisites))
+                    {
+                        Collect(prerequisites);
+                    }
                 }
 
                 context.AppliedPatches[name] = info;
@@ -57,26 +58,33 @@ public sealed partial class Patcher
                     continue;
                 }
 
-                foreach (var binVar in info.BinaryVariables)
+                foreach (var binaryVariables in info.BinaryVariables)
                 {
-                    if (!string.IsNullOrEmpty(binVar.File))
-                        files.Add(binVar.File.Replace('\\', '/'));
+                    if (!string.IsNullOrEmpty(binaryVariables.File))
+                    {
+                        files.Add(binaryVariables.File.Replace('\\', '/'));
+                    }
                 }
 
                 var patchContent = PatchResourceLoader.TryGetPatchContent(patchesLocation, name);
                 if (patchContent is null)
+                {
                     continue;
+                }
 
                 foreach (var fileDiff in Parse(patchContent))
                 {
-                    var rel = fileDiff.From.Replace('\\', '/');
+                    var relative = fileDiff.From.Replace('\\', '/');
                     if (fileDiff.IsHex())
                     {
-                        var dot = rel.LastIndexOf('.');
+                        var dot = relative.LastIndexOf('.');
                         if (dot > 0)
-                            rel = rel[..dot];
+                        {
+                            relative = relative[..dot];
+                        }
                     }
-                    files.Add(rel);
+
+                    files.Add(relative);
                 }
             }
         }

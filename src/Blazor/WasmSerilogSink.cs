@@ -11,7 +11,9 @@ internal sealed class WasmSerilogSink : ILogEventSink
     public void Emit(LogEvent logEvent)
     {
         if (logEvent.Properties.ContainsKey(PatchProgress.StepMarkerProperty))
+        {
             return;
+        }
 
         var text = logEvent.RenderMessage();
         if (logEvent.Exception is not null)

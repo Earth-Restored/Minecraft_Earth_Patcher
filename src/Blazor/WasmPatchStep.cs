@@ -7,13 +7,17 @@ public enum WasmPatchStepState
 {
     Running,
     Succeeded,
-    Failed
+    Failed,
 }
 
-public readonly record struct WasmLogLine(string Text, LogEventLevel Level, DateTimeOffset Timestamp)
+public readonly record struct WasmLogLine(
+    string Text,
+    LogEventLevel Level,
+    DateTimeOffset Timestamp
+)
 {
     public bool IsError => Level >= LogEventLevel.Error;
-    public bool IsWarning => Level == LogEventLevel.Warning;
+    public bool IsWarning => Level is LogEventLevel.Warning;
     public bool IsVerbose => Level <= LogEventLevel.Debug;
 }
 
@@ -29,9 +33,9 @@ public sealed class WasmPatchStep
 
     public string Title { get; }
     public WasmPatchStepState State { get; private set; } = WasmPatchStepState.Running;
-    public bool IsRunning => State == WasmPatchStepState.Running;
-    public bool IsSucceeded => State == WasmPatchStepState.Succeeded;
-    public bool IsFailed => State == WasmPatchStepState.Failed;
+    public bool IsRunning => State is WasmPatchStepState.Running;
+    public bool IsSucceeded => State is WasmPatchStepState.Succeeded;
+    public bool IsFailed => State is WasmPatchStepState.Failed;
 
     public bool IsExpanded { get; set; } = true;
 
@@ -50,19 +54,23 @@ public sealed class WasmPatchStep
         _ => FormatDuration(_stopwatch.Elapsed)
     };
 
-    internal void AddLog(WasmLogLine line) => _logs.Add(line);
+    internal void AddLog(WasmLogLine line)
+        => _logs.Add(line);
 
     internal void Complete(bool success)
     {
-        if (State != WasmPatchStepState.Running)
+        if (State is not WasmPatchStepState.Running)
+        {
             return;
+        }
 
         _stopwatch.Stop();
         State = success ? WasmPatchStepState.Succeeded : WasmPatchStepState.Failed;
         IsExpanded = !success;
     }
 
-    public string GetLogText() => string.Join('\n', _logs.Select(l => l.Text));
+    public string GetLogText()
+        => string.Join('\n', _logs.Select(l => l.Text));
 
     private static string FormatDuration(TimeSpan elapsed)
     {

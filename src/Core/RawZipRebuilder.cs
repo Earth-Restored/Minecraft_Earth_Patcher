@@ -5,8 +5,7 @@ using System.Text;
 namespace MCEPatcher.Core;
 
 /// <summary>
-/// High-performance ZIP rebuilder that raw-copies already-compressed bytes for untouched entries
-/// (zero inflate/deflate) while compressing only modified/new entries, and 4-byte-aligns all STORED entries.
+/// ZIP rebuilder that raw-copies already-compressed bytes for untouched entries while compressing only modified/new entries, and 4-byte-aligns all stored entries.
 /// </summary>
 public static class RawZipRebuilder
 {
@@ -26,47 +25,50 @@ public static class RawZipRebuilder
         uint CompressedSize,
         uint UncompressedSize,
         uint ExternalAttributes,
-        uint LocalHeaderOffset);
+        uint LocalHeaderOffset
+    );
 
     public static List<CentralEntry> ReadCentralDirectory(Stream zipStream)
     {
-        long fileLength = zipStream.Length;
-        long eocdOffset = FindEocdOffset(zipStream, fileLength);
+        var fileLength = zipStream.Length;
+        var eocdOffset = FindEocdOffset(zipStream, fileLength);
 
-        byte[] eocd = new byte[22];
+        var eocd = new byte[22];
         zipStream.Seek(eocdOffset, SeekOrigin.Begin);
-        ReadExactly(zipStream, eocd);
+        zipStream.ReadExactly(eocd);
 
-        ushort totalEntries = BinaryPrimitives.ReadUInt16LittleEndian(eocd.AsSpan(10, 2));
-        uint cdSize = BinaryPrimitives.ReadUInt32LittleEndian(eocd.AsSpan(12, 4));
-        uint cdOffset = BinaryPrimitives.ReadUInt32LittleEndian(eocd.AsSpan(16, 4));
+        var totalEntries = BinaryPrimitives.ReadUInt16LittleEndian(eocd.AsSpan(10, 2));
+        var cdSize = BinaryPrimitives.ReadUInt32LittleEndian(eocd.AsSpan(12, 4));
+        var cdOffset = BinaryPrimitives.ReadUInt32LittleEndian(eocd.AsSpan(16, 4));
 
-        byte[] cd = new byte[cdSize];
+        var cd = new byte[cdSize];
         zipStream.Seek(cdOffset, SeekOrigin.Begin);
-        ReadExactly(zipStream, cd);
+        zipStream.ReadExactly(cd);
 
         var entries = new List<CentralEntry>(totalEntries);
-        int pos = 0;
-        for (int i = 0; i < totalEntries; i++)
+        var pos = 0;
+        for (var i = 0; i < totalEntries; i++)
         {
-            uint sig = BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(pos, 4));
+            var sig = BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(pos, 4));
             if (sig != CentralDirHeaderSig)
+            {
                 throw new InvalidDataException($"Invalid ZIP central directory signature at offset {pos}.");
+            }
 
-            ushort method = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(pos + 10, 2));
-            ushort modTime = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(pos + 12, 2));
-            ushort modDate = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(pos + 14, 2));
-            uint crc32 = BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(pos + 16, 4));
-            uint compSize = BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(pos + 20, 4));
-            uint uncompSize = BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(pos + 24, 4));
-            ushort nameLen = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(pos + 28, 2));
-            ushort extraLen = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(pos + 30, 2));
-            ushort commentLen = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(pos + 32, 2));
-            uint extAttr = BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(pos + 38, 4));
-            uint localOff = BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(pos + 42, 4));
+            var method = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(pos + 10, 2));
+            var modTime = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(pos + 12, 2));
+            var modDate = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(pos + 14, 2));
+            var crc32 = BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(pos + 16, 4));
+            var compSize = BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(pos + 20, 4));
+            var uncompSize = BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(pos + 24, 4));
+            var nameLen = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(pos + 28, 2));
+            var extraLen = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(pos + 30, 2));
+            var commentLen = BinaryPrimitives.ReadUInt16LittleEndian(cd.AsSpan(pos + 32, 2));
+            var extAttr = BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(pos + 38, 4));
+            var localOff = BinaryPrimitives.ReadUInt32LittleEndian(cd.AsSpan(pos + 42, 4));
 
-            byte[] nameBytes = cd.AsSpan(pos + 46, nameLen).ToArray();
-            string name = Encoding.UTF8.GetString(nameBytes);
+            var nameBytes = cd.AsSpan(pos + 46, nameLen).ToArray();
+            var name = Encoding.UTF8.GetString(nameBytes);
 
             entries.Add(new CentralEntry(name, nameBytes, method, modTime, modDate, crc32, compSize, uncompSize, extAttr, localOff));
             pos += 46 + nameLen + extraLen + commentLen;
@@ -86,57 +88,58 @@ public static class RawZipRebuilder
             _out = output;
         }
 
-        public async Task CopyRawEntryAsync(Stream sourceZip, CentralEntry entry, int alignStored = 4, Action<long>? onBytesProcessed = null, CancellationToken ct = default)
+        public async Task CopyRawEntryAsync(Stream sourceZip, CentralEntry entry, int alignStored = 4, Action<long>? onBytesProcessed = null, CancellationToken cancellationToken = default)
         {
             // Read source local file header to locate the exact compressed data start
-            byte[] localHdr = new byte[30];
+            var localHdr = new byte[30];
             sourceZip.Seek(entry.LocalHeaderOffset, SeekOrigin.Begin);
-            ReadExactly(sourceZip, localHdr);
+            sourceZip.ReadExactly(localHdr);
 
             if (BinaryPrimitives.ReadUInt32LittleEndian(localHdr.AsSpan(0, 4)) != LocalFileHeaderSig)
-                throw new InvalidDataException($"Invalid local file header for '{entry.Name}'.");
-
-            ushort srcNameLen = BinaryPrimitives.ReadUInt16LittleEndian(localHdr.AsSpan(26, 2));
-            ushort srcExtraLen = BinaryPrimitives.ReadUInt16LittleEndian(localHdr.AsSpan(28, 2));
-            long dataStart = entry.LocalHeaderOffset + 30L + srcNameLen + srcExtraLen;
-
-            int extraPad = 0;
-            if (entry.Method == 0 && alignStored > 1)
             {
-                long dataOffset = _out.Position + 30 + entry.NameBytes.Length;
-                int rem = (int)(dataOffset % alignStored);
-                if (rem != 0) extraPad = alignStored - rem;
+                throw new InvalidDataException($"Invalid local file header for '{entry.Name}'.");
             }
 
-            uint newLocalOffset = checked((uint)_out.Position);
+            var srcNameLen = BinaryPrimitives.ReadUInt16LittleEndian(localHdr.AsSpan(26, 2));
+            var srcExtraLen = BinaryPrimitives.ReadUInt16LittleEndian(localHdr.AsSpan(28, 2));
+            var dataStart = entry.LocalHeaderOffset + 30L + srcNameLen + srcExtraLen;
+
+        var extraPad = entry.Method is 0 ? ComputeAlignmentPad(_out.Position + 30 + entry.NameBytes.Length, alignStored) : 0;
+
+            var newLocalOffset = checked((uint)_out.Position);
             WriteLocalHeader(entry.NameBytes, entry.Method, entry.ModTime, entry.ModDate, entry.Crc32, entry.CompressedSize, entry.UncompressedSize, extraPad);
 
             sourceZip.Seek(dataStart, SeekOrigin.Begin);
-            long remaining = entry.CompressedSize;
-            long bytesSinceYield = 0;
+            var remaining = (long)entry.CompressedSize;
+            var bytesSinceYield = 0L;
+
             while (remaining > 0)
             {
-                int toRead = (int)Math.Min(_copyBuf.Length, remaining);
-                int read = await sourceZip.ReadAsync(_copyBuf.AsMemory(0, toRead), ct);
-                if (read == 0) throw new EndOfStreamException($"Unexpected EOF copying '{entry.Name}'.");
-                await _out.WriteAsync(_copyBuf.AsMemory(0, read), ct);
+                var toRead = (int)long.Min(_copyBuf.Length, remaining);
+                var read = await sourceZip.ReadAsync(_copyBuf.AsMemory(0, toRead), cancellationToken);
+                if (read is 0)
+                {
+                    throw new EndOfStreamException($"Unexpected EOF copying '{entry.Name}'.");
+                }
+
+                await _out.WriteAsync(_copyBuf.AsMemory(0, read), cancellationToken);
                 remaining -= read;
                 bytesSinceYield += read;
                 onBytesProcessed?.Invoke(read);
                 if (OperatingSystem.IsBrowser() && bytesSinceYield >= 4 * 1024 * 1024)
                 {
                     bytesSinceYield = 0;
-                    await Task.Delay(1, ct);
+                    await Task.Delay(1, cancellationToken);
                 }
             }
 
-            _writtenEntries.Add(entry with { LocalHeaderOffset = newLocalOffset });
+            _writtenEntries.Add(entry with { LocalHeaderOffset = newLocalOffset, });
         }
 
-        public async Task WriteBytesEntryAsync(string name, byte[] data, bool store, CompressionLevel level, int alignStored = 4, uint externalAttributes = 0, Action<long>? onBytesProcessed = null, CancellationToken ct = default)
+        public async Task WriteBytesEntryAsync(string name, byte[] data, bool store, CompressionLevel level, int alignStored = 4, uint externalAttributes = 0, Action<long>? onBytesProcessed = null, CancellationToken cancellationToken = default)
         {
-            byte[] nameBytes = Encoding.UTF8.GetBytes(name);
-            uint crc = ComputeCrc32(data);
+            var nameBytes = Encoding.UTF8.GetBytes(name);
+            var crc = ComputeCrc32(data);
             ushort method;
             byte[] payload;
 
@@ -149,114 +152,104 @@ public static class RawZipRebuilder
             else
             {
                 method = 8;
-                using var ms = new MemoryStream(data.Length / 2 + 64);
-                using (var ds = new DeflateStream(ms, level, leaveOpen: true))
+                using var stream = new MemoryStream(data.Length / 2 + 64);
+                using (var deflateStream = new DeflateStream(stream, level, leaveOpen: true))
                 {
-                    int offset = 0;
+                    var offset = 0;
                     const int chunk = 256 * 1024;
-                    int sinceYield = 0;
+                    var sinceYield = 0;
                     while (offset < data.Length)
                     {
-                        int len = Math.Min(chunk, data.Length - offset);
-                        await ds.WriteAsync(data.AsMemory(offset, len), ct);
-                        offset += len;
-                        sinceYield += len;
-                        onBytesProcessed?.Invoke(len);
+                        var length = int.Min(chunk, data.Length - offset);
+                        await deflateStream.WriteAsync(data.AsMemory(offset, length), cancellationToken);
+                        offset += length;
+                        sinceYield += length;
+                        onBytesProcessed?.Invoke(length);
                         if (OperatingSystem.IsBrowser() && sinceYield >= 1 * 1024 * 1024)
                         {
                             sinceYield = 0;
-                            await Task.Delay(1, ct);
+                            await Task.Delay(1, cancellationToken);
                         }
                     }
                 }
-                payload = ms.ToArray();
+
+                payload = stream.ToArray();
             }
 
-            int extraPad = 0;
-            if (method == 0 && alignStored > 1)
-            {
-                long dataOffset = _out.Position + 30 + nameBytes.Length;
-                int rem = (int)(dataOffset % alignStored);
-                if (rem != 0) extraPad = alignStored - rem;
-            }
+            var extraPad = method is 0 ? ComputeAlignmentPad(_out.Position + 30 + nameBytes.Length, alignStored) : 0;
 
-            uint localOffset = checked((uint)_out.Position);
+            var localOffset = checked((uint)_out.Position);
             WriteLocalHeader(nameBytes, method, 0, 0x5421, crc, (uint)payload.Length, (uint)data.Length, extraPad);
-            await _out.WriteAsync(payload, ct);
+            await _out.WriteAsync(payload, cancellationToken);
 
             _writtenEntries.Add(new CentralEntry(name, nameBytes, method, 0, 0x5421, crc, (uint)payload.Length, (uint)data.Length, externalAttributes, localOffset));
         }
 
-        public async Task WriteFileEntryAsync(string name, string filePath, bool store, CompressionLevel level, int alignStored = 4, Action<long>? onBytesProcessed = null, CancellationToken ct = default)
+        public async Task WriteFileEntryAsync(string name, string filePath, bool store, CompressionLevel level, int alignStored = 4, Action<long>? onBytesProcessed = null, CancellationToken cancellationToken = default)
         {
-            byte[] nameBytes = Encoding.UTF8.GetBytes(name);
+            var nameBytes = Encoding.UTF8.GetBytes(name);
             uint localOffset = checked((uint)_out.Position);
 
-            int extraPad = 0;
-            if (store && alignStored > 1)
-            {
-                long dataOffset = _out.Position + 30 + nameBytes.Length;
-                int rem = (int)(dataOffset % alignStored);
-                if (rem != 0) extraPad = alignStored - rem;
-            }
+            var extraPad = store ? ComputeAlignmentPad(_out.Position + 30 + nameBytes.Length, alignStored) : 0;
 
-            ushort method = store ? (ushort)0 : (ushort)8;
-            // Write placeholder local header; we'll patch crc32 + sizes right after streaming!
+            var method = store ? (ushort)0 : (ushort)8;
+            // write placeholder local header; we'll patch crc32 + sizes after streaming
             WriteLocalHeader(nameBytes, method, 0, 0x5421, 0, 0, 0, extraPad);
-            long dataStart = _out.Position;
+            var dataStart = _out.Position;
 
-            uint crc = 0xFFFFFFFFu;
-            long uncompSize = 0;
-            long bytesSinceYield = 0;
+            var crc = 0xFFFFFFFFu;
+            var uncompSize = 0L;
+            var bytesSinceYield = 0L;
 
             await using var src = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
             if (store)
             {
                 int read;
-                while ((read = await src.ReadAsync(_copyBuf, ct)) > 0)
+                while ((read = await src.ReadAsync(_copyBuf, cancellationToken)) > 0)
                 {
                     crc = UpdateCrc32(crc, _copyBuf.AsSpan(0, read));
-                    await _out.WriteAsync(_copyBuf.AsMemory(0, read), ct);
+                    await _out.WriteAsync(_copyBuf.AsMemory(0, read), cancellationToken);
                     uncompSize += read;
                     bytesSinceYield += read;
                     onBytesProcessed?.Invoke(read);
                     if (OperatingSystem.IsBrowser() && bytesSinceYield >= 2 * 1024 * 1024)
                     {
                         bytesSinceYield = 0;
-                        await Task.Delay(1, ct);
+                        await Task.Delay(1, cancellationToken);
                     }
                 }
             }
             else
             {
-                await using var ds = new DeflateStream(_out, level, leaveOpen: true);
+                await using var deflateStream = new DeflateStream(_out, level, leaveOpen: true);
                 int read;
-                while ((read = await src.ReadAsync(_copyBuf, ct)) > 0)
+                while ((read = await src.ReadAsync(_copyBuf, cancellationToken)) > 0)
                 {
                     crc = UpdateCrc32(crc, _copyBuf.AsSpan(0, read));
-                    await ds.WriteAsync(_copyBuf.AsMemory(0, read), ct);
+                    await deflateStream.WriteAsync(_copyBuf.AsMemory(0, read), cancellationToken);
                     uncompSize += read;
                     bytesSinceYield += read;
                     onBytesProcessed?.Invoke(read);
                     if (OperatingSystem.IsBrowser() && bytesSinceYield >= 1 * 1024 * 1024)
                     {
                         bytesSinceYield = 0;
-                        await Task.Delay(1, ct);
+                        await Task.Delay(1, cancellationToken);
                     }
                 }
-                await ds.FlushAsync(ct);
+
+                await deflateStream.FlushAsync(cancellationToken);
             }
 
             crc ^= 0xFFFFFFFFu;
-            long dataEnd = _out.Position;
-            uint compSize = checked((uint)(dataEnd - dataStart));
-            uint uncompSizeU32 = checked((uint)uncompSize);
+            var dataEnd = _out.Position;
+            var compSize = checked((uint)(dataEnd - dataStart));
+            var uncompSizeU32 = checked((uint)uncompSize);
 
-            // Patch crc32, compressedSize, uncompressedSize in the local header
-            byte[] patch = new byte[12];
-            BinaryPrimitives.WriteUInt32LittleEndian(patch.AsSpan(0, 4), crc);
-            BinaryPrimitives.WriteUInt32LittleEndian(patch.AsSpan(4, 4), compSize);
-            BinaryPrimitives.WriteUInt32LittleEndian(patch.AsSpan(8, 4), uncompSizeU32);
+            // patch crc32, compressedSize, uncompressedSize in the local header
+            Span<byte> patch = stackalloc byte[12];
+            BinaryPrimitives.WriteUInt32LittleEndian(patch.Slice(0, 4), crc);
+            BinaryPrimitives.WriteUInt32LittleEndian(patch.Slice(4, 4), compSize);
+            BinaryPrimitives.WriteUInt32LittleEndian(patch.Slice(8, 4), uncompSizeU32);
             _out.Seek(localOffset + 14, SeekOrigin.Begin);
             _out.Write(patch);
             _out.Seek(dataEnd, SeekOrigin.Begin);
@@ -267,31 +260,31 @@ public static class RawZipRebuilder
         public void Finish()
         {
             uint cdOffset = checked((uint)_out.Position);
-            byte[] cdHdr = new byte[46];
+            var cdHdr = new byte[46];
 
-            foreach (var e in _writtenEntries)
+            foreach (var entry in _writtenEntries)
             {
                 Array.Clear(cdHdr);
                 BinaryPrimitives.WriteUInt32LittleEndian(cdHdr.AsSpan(0, 4), CentralDirHeaderSig);
                 BinaryPrimitives.WriteUInt16LittleEndian(cdHdr.AsSpan(4, 2), 20);
                 BinaryPrimitives.WriteUInt16LittleEndian(cdHdr.AsSpan(6, 2), 20);
                 BinaryPrimitives.WriteUInt16LittleEndian(cdHdr.AsSpan(8, 2), 0);
-                BinaryPrimitives.WriteUInt16LittleEndian(cdHdr.AsSpan(10, 2), e.Method);
-                BinaryPrimitives.WriteUInt16LittleEndian(cdHdr.AsSpan(12, 2), e.ModTime);
-                BinaryPrimitives.WriteUInt16LittleEndian(cdHdr.AsSpan(14, 2), e.ModDate);
-                BinaryPrimitives.WriteUInt32LittleEndian(cdHdr.AsSpan(16, 4), e.Crc32);
-                BinaryPrimitives.WriteUInt32LittleEndian(cdHdr.AsSpan(20, 4), e.CompressedSize);
-                BinaryPrimitives.WriteUInt32LittleEndian(cdHdr.AsSpan(24, 4), e.UncompressedSize);
-                BinaryPrimitives.WriteUInt16LittleEndian(cdHdr.AsSpan(28, 2), (ushort)e.NameBytes.Length);
-                BinaryPrimitives.WriteUInt32LittleEndian(cdHdr.AsSpan(38, 4), e.ExternalAttributes);
-                BinaryPrimitives.WriteUInt32LittleEndian(cdHdr.AsSpan(42, 4), e.LocalHeaderOffset);
+                BinaryPrimitives.WriteUInt16LittleEndian(cdHdr.AsSpan(10, 2), entry.Method);
+                BinaryPrimitives.WriteUInt16LittleEndian(cdHdr.AsSpan(12, 2), entry.ModTime);
+                BinaryPrimitives.WriteUInt16LittleEndian(cdHdr.AsSpan(14, 2), entry.ModDate);
+                BinaryPrimitives.WriteUInt32LittleEndian(cdHdr.AsSpan(16, 4), entry.Crc32);
+                BinaryPrimitives.WriteUInt32LittleEndian(cdHdr.AsSpan(20, 4), entry.CompressedSize);
+                BinaryPrimitives.WriteUInt32LittleEndian(cdHdr.AsSpan(24, 4), entry.UncompressedSize);
+                BinaryPrimitives.WriteUInt16LittleEndian(cdHdr.AsSpan(28, 2), (ushort)entry.NameBytes.Length);
+                BinaryPrimitives.WriteUInt32LittleEndian(cdHdr.AsSpan(38, 4), entry.ExternalAttributes);
+                BinaryPrimitives.WriteUInt32LittleEndian(cdHdr.AsSpan(42, 4), entry.LocalHeaderOffset);
 
                 _out.Write(cdHdr);
-                _out.Write(e.NameBytes);
+                _out.Write(entry.NameBytes);
             }
 
-            uint cdSize = checked((uint)(_out.Position - cdOffset));
-            byte[] eocd = new byte[22];
+            var cdSize = checked((uint)(_out.Position - cdOffset));
+            var eocd = new byte[22];
             BinaryPrimitives.WriteUInt32LittleEndian(eocd.AsSpan(0, 4), EndOfCentralDirSig);
             BinaryPrimitives.WriteUInt16LittleEndian(eocd.AsSpan(8, 2), checked((ushort)_writtenEntries.Count));
             BinaryPrimitives.WriteUInt16LittleEndian(eocd.AsSpan(10, 2), checked((ushort)_writtenEntries.Count));
@@ -303,7 +296,7 @@ public static class RawZipRebuilder
 
         private void WriteLocalHeader(byte[] nameBytes, ushort method, ushort modTime, ushort modDate, uint crc32, uint compSize, uint uncompSize, int extraPad)
         {
-            byte[] hdr = new byte[30];
+            var hdr = new byte[30];
             BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(0, 4), LocalFileHeaderSig);
             BinaryPrimitives.WriteUInt16LittleEndian(hdr.AsSpan(4, 2), 20);
             BinaryPrimitives.WriteUInt16LittleEndian(hdr.AsSpan(6, 2), 0);
@@ -319,63 +312,79 @@ public static class RawZipRebuilder
             _out.Write(nameBytes);
             if (extraPad > 0)
             {
-                Span<byte> zeros = stackalloc byte[extraPad];
+                Span<byte> zeros = stackalloc byte[256];
                 zeros.Clear();
-                _out.Write(zeros);
+                var remaining = extraPad;
+                while (remaining > 0)
+                {
+                    var chunk = int.Min(zeros.Length, remaining);
+                    _out.Write(zeros[..chunk]);
+                    remaining -= chunk;
+                }
             }
+        }
+
+        private static int ComputeAlignmentPad(long dataOffset, int alignStored)
+        {
+            if (alignStored <= 1)
+            {
+                return 0;
+            }
+
+            var rem = (int)(dataOffset % alignStored);
+            return rem is 0 ? 0 : alignStored - rem;
         }
     }
 
-    private static long FindEocdOffset(Stream stream, long fileLength)
+    internal static long FindEocdOffset(Stream stream, long fileLength)
     {
-        int maxSearch = (int)Math.Min(fileLength, 22 + 65535);
-        byte[] tail = new byte[maxSearch];
+        var maxSearch = (int)long.Min(fileLength, 22 + 65535);
+        var tail = new byte[maxSearch];
         stream.Seek(fileLength - maxSearch, SeekOrigin.Begin);
-        ReadExactly(stream, tail);
+        stream.ReadExactly(tail);
 
-        for (int i = maxSearch - 22; i >= 0; i--)
+        for (var i = maxSearch - 22; i >= 0; i--)
         {
-            if (tail[i] == 0x50 && tail[i + 1] == 0x4B && tail[i + 2] == 0x05 && tail[i + 3] == 0x06)
+            if (tail[i] is 0x50 && tail[i + 1] is 0x4B && tail[i + 2] is 0x05 && tail[i + 3] is 0x06)
             {
-                ushort commentLen = BinaryPrimitives.ReadUInt16LittleEndian(tail.AsSpan(i + 20, 2));
+                var commentLen = BinaryPrimitives.ReadUInt16LittleEndian(tail.AsSpan(i + 20, 2));
                 if (i + 22 + commentLen == maxSearch)
+                {
                     return fileLength - maxSearch + i;
+                }
             }
         }
 
         throw new InvalidDataException("ZIP End of Central Directory (EOCD) record not found.");
     }
 
-    private static void ReadExactly(Stream stream, Span<byte> buffer)
-    {
-        int total = 0;
-        while (total < buffer.Length)
-        {
-            int read = stream.Read(buffer[total..]);
-            if (read == 0) throw new EndOfStreamException("Unexpected end of ZIP stream.");
-            total += read;
-        }
-    }
-
     private static uint[] CreateCrc32Table()
     {
         var table = new uint[256];
-        for (uint i = 0; i < 256; i++)
+        for (var i = 0u; i < 256; i++)
         {
-            uint c = i;
-            for (int k = 0; k < 8; k++)
+            var c = i;
+            for (var k = 0; k < 8; k++)
+            {
                 c = (c & 1) != 0 ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+            }
+
             table[i] = c;
         }
+
         return table;
     }
 
-    private static uint ComputeCrc32(ReadOnlySpan<byte> data) => UpdateCrc32(0xFFFFFFFFu, data) ^ 0xFFFFFFFFu;
+    private static uint ComputeCrc32(ReadOnlySpan<byte> data)
+        => UpdateCrc32(0xFFFFFFFFu, data) ^ 0xFFFFFFFFu;
 
     private static uint UpdateCrc32(uint crc, ReadOnlySpan<byte> data)
     {
-        foreach (byte b in data)
-            crc = Crc32Table[(crc ^ b) & 0xFF] ^ (crc >> 8);
+        foreach (byte @byte in data)
+        {
+            crc = Crc32Table[(crc ^ @byte) & 0xFF] ^ (crc >> 8);
+        }
+
         return crc;
     }
 }

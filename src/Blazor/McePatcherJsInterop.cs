@@ -7,7 +7,7 @@ namespace MCEPatcher.Blazor;
 
 public sealed class McePatcherJsInterop : IAsyncDisposable
 {
-    private const int ChunkSize = 2 * 1024 * 1024; // 2 MB chunks for safe Blazor JS interop
+    private const int ChunkSize = 2 * 1024 * 1024;
 
     private readonly IJSRuntime _jsRuntime;
     private readonly string _moduleVersion;
@@ -29,12 +29,11 @@ public sealed class McePatcherJsInterop : IAsyncDisposable
         {
             try
             {
-                _module = await _jsRuntime.InvokeAsync<IJSObjectReference>(
-                    "import", $"./_content/MCEPatcher.Blazor/mcepatcher.js?v={_moduleVersion}");
+                _module = await _jsRuntime.InvokeAsync<IJSObjectReference>("import", $"./_content/MCEPatcher.Blazor/mcepatcher.js?v={_moduleVersion}");
             }
-            catch (JSException ex)
+            catch (JSException exception)
             {
-                throw new InvalidOperationException($"Failed to load MCEPatcher JS module: {ex.Message}", ex);
+                throw new InvalidOperationException($"Failed to load MCEPatcher JS module: {exception.Message}", exception);
             }
         }
 
@@ -47,35 +46,35 @@ public sealed class McePatcherJsInterop : IAsyncDisposable
         return _module;
     }
 
-    private static async ValueTask<T> InvokeAsync<T>(IJSObjectReference module, string identifier, CancellationToken ct, params object?[] args)
+    private static async ValueTask<T> InvokeAsync<T>(IJSObjectReference module, string identifier, CancellationToken cancellationToken, params object?[] args)
     {
         try
         {
-            return await module.InvokeAsync<T>(identifier, ct, args);
+            return await module.InvokeAsync<T>(identifier, cancellationToken, args);
         }
-        catch (JSException ex)
+        catch (JSException exception)
         {
-            throw new InvalidOperationException($"JS interop '{identifier}' failed: {ex.Message}", ex);
+            throw new InvalidOperationException($"JS interop '{identifier}' failed: {exception.Message}", exception);
         }
     }
 
-    private static async ValueTask InvokeVoidAsync(IJSObjectReference module, string identifier, CancellationToken ct, params object?[] args)
+    private static async ValueTask InvokeVoidAsync(IJSObjectReference module, string identifier, CancellationToken cancellationToken, params object?[] args)
     {
         try
         {
-            await module.InvokeVoidAsync(identifier, ct, args);
+            await module.InvokeVoidAsync(identifier, cancellationToken, args);
         }
-        catch (JSException ex)
+        catch (JSException exception)
         {
-            throw new InvalidOperationException($"JS interop '{identifier}' failed: {ex.Message}", ex);
+            throw new InvalidOperationException($"JS interop '{identifier}' failed: {exception.Message}", exception);
         }
     }
 
     [JSInvokable]
     public void OnWorkerLog(string message, string level)
     {
-        var parsed = Enum.TryParse<LogEventLevel>(level, ignoreCase: true, out var lvl)
-            ? lvl
+        var parsed = Enum.TryParse<LogEventLevel>(level, ignoreCase: true, out var levelEnum)
+            ? levelEnum
             : LogEventLevel.Information;
         WorkerLogReceived?.Invoke(message, parsed);
     }
@@ -103,12 +102,13 @@ public sealed class McePatcherJsInterop : IAsyncDisposable
         var module = await GetModuleAsync();
         using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
 
-        long offset = 0;
+        var offset = 0L;
         while (offset < file.Size)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            int len = (int)Math.Min(ChunkSize, file.Size - offset);
-            byte[] chunk = await InvokeAsync<byte[]>(module, "readFileChunk", cancellationToken, file.HandleId, offset, len);
+
+            var length = (int)long.Min(ChunkSize, file.Size - offset);
+            var chunk = await InvokeAsync<byte[]>(module, "readFileChunk", cancellationToken, file.HandleId, offset, length);
             sha.AppendData(chunk);
             offset += chunk.Length;
             onProgress?.Invoke(file.Size > 0 ? (double)offset / file.Size : 1.0);
@@ -120,18 +120,22 @@ public sealed class McePatcherJsInterop : IAsyncDisposable
     public async Task CopyBrowserFileToLocalPathAsync(SelectedBrowserFile file, string destinationPath, Action<double>? onProgress = null, CancellationToken cancellationToken = default)
     {
         var module = await GetModuleAsync();
-        var dir = Path.GetDirectoryName(destinationPath);
-        if (!string.IsNullOrEmpty(dir))
-            Directory.CreateDirectory(dir);
+        var destinationDirectory = Path.GetDirectoryName(destinationPath);
 
-        await using var fs = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None);
-        long offset = 0;
+        if (!string.IsNullOrEmpty(destinationDirectory))
+        {
+            Directory.CreateDirectory(destinationDirectory);
+        }
+
+        await using var destinationStream = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None);
+        var offset = 0L;
         while (offset < file.Size)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            int len = (int)Math.Min(ChunkSize, file.Size - offset);
-            byte[] chunk = await InvokeAsync<byte[]>(module, "readFileChunk", cancellationToken, file.HandleId, offset, len);
-            await fs.WriteAsync(chunk, cancellationToken);
+
+            var length = (int)long.Min(ChunkSize, file.Size - offset);
+            var chunk = await InvokeAsync<byte[]>(module, "readFileChunk", cancellationToken, file.HandleId, offset, length);
+            await destinationStream.WriteAsync(chunk, cancellationToken);
             offset += chunk.Length;
             onProgress?.Invoke(file.Size > 0 ? (double)offset / file.Size : 1.0);
         }
@@ -144,7 +148,7 @@ public sealed class McePatcherJsInterop : IAsyncDisposable
         await InvokeVoidAsync(module, "initWorker", cancellationToken, config.CheerpJLoaderUrl, config.BridgeJarUrl, workerUrl);
     }
 
-    public async Task<Dictionary<string, long>> DecodeCompiledInWorkerAsync(byte[] miniApkBytes, string targetFilesSpec, WasmServerConfig config, CancellationToken cancellationToken = default)
+    public async Task<Dictionary<string, long>> DecodeCompiledInWorkerAsync(byte[] apkBytes, string targetFilesSpec, WasmServerConfig config, CancellationToken cancellationToken = default)
     {
         var module = await GetModuleAsync();
         var workerUrl = $"{config.WorkerUrl}?v={_moduleVersion}";
@@ -152,31 +156,35 @@ public sealed class McePatcherJsInterop : IAsyncDisposable
             module,
             "decodeCompiledInWorker",
             cancellationToken,
-            miniApkBytes,
+            apkBytes,
             targetFilesSpec,
             config.CheerpJLoaderUrl,
             config.BridgeJarUrl,
             workerUrl);
     }
 
-    public async Task PullWorkerFilesToDirectoryAsync(Dictionary<string, long> manifest, string targetDir, CancellationToken cancellationToken = default)
+    public async Task PullWorkerFilesToDirectoryAsync(Dictionary<string, long> manifest, string targetDirectory, CancellationToken cancellationToken = default)
     {
         var module = await GetModuleAsync();
-        foreach (var (relPath, totalLength) in manifest)
+
+        foreach (var (relativePath, totalLength) in manifest)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var fullPath = Path.Combine(targetDir, relPath);
-            var parent = Path.GetDirectoryName(fullPath);
-            if (!string.IsNullOrEmpty(parent))
-                Directory.CreateDirectory(parent);
+            var fullPath = Path.Combine(targetDirectory, relativePath);
+            var parentDirectory = Path.GetDirectoryName(fullPath);
 
-            await using var fs = new FileStream(fullPath, FileMode.Create, FileAccess.Write, FileShare.None);
-            long offset = 0;
+            if (!string.IsNullOrEmpty(parentDirectory))
+            {
+                Directory.CreateDirectory(parentDirectory);
+            }
+
+            await using var stream = new FileStream(fullPath, FileMode.Create, FileAccess.Write, FileShare.None);
+            var offset = 0L;
             while (offset < totalLength)
             {
-                int len = (int)Math.Min(ChunkSize, totalLength - offset);
-                byte[] chunk = await InvokeAsync<byte[]>(module, "readWorkerFileChunk", cancellationToken, relPath, offset, len);
-                await fs.WriteAsync(chunk, cancellationToken);
+                var length = (int)long.Min(ChunkSize, totalLength - offset);
+                byte[] chunk = await InvokeAsync<byte[]>(module, "readWorkerFileChunk", cancellationToken, relativePath, offset, length);
+                await stream.WriteAsync(chunk, cancellationToken);
                 offset += chunk.Length;
             }
         }
@@ -186,35 +194,36 @@ public sealed class McePatcherJsInterop : IAsyncDisposable
     {
         var module = await GetModuleAsync();
         var result = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-        foreach (var (relPath, totalLength) in manifest)
+
+        foreach (var (relativePath, totalLength) in manifest)
         {
             cancellationToken.ThrowIfCancellationRequested();
+
             byte[] buffer = new byte[totalLength];
-            long offset = 0;
+            var offset = 0L;
             while (offset < totalLength)
             {
-                int len = (int)Math.Min(ChunkSize, totalLength - offset);
-                byte[] chunk = await InvokeAsync<byte[]>(module, "readWorkerFileChunk", cancellationToken, relPath, offset, len);
+                var length = (int)long.Min(ChunkSize, totalLength - offset);
+                byte[] chunk = await InvokeAsync<byte[]>(module, "readWorkerFileChunk", cancellationToken, relativePath, offset, length);
                 Buffer.BlockCopy(chunk, 0, buffer, (int)offset, chunk.Length);
                 offset += chunk.Length;
             }
-            result[relPath] = buffer;
+
+            result[relativePath] = buffer;
         }
+
         await InvokeVoidAsync(module, "clearWorkerFileCache", cancellationToken);
         return result;
     }
 
-    public async Task<Dictionary<string, byte[]>> EncodeCompiledInWorkerAsync(
-        IReadOnlyDictionary<string, byte[]> modifiedTextFiles,
-        string[] expectedOutputs,
-        WasmServerConfig config,
-        CancellationToken cancellationToken = default)
+    public async Task<Dictionary<string, byte[]>> EncodeCompiledInWorkerAsync(IReadOnlyDictionary<string, byte[]> modifiedTextFiles, string[] expectedOutputs, WasmServerConfig config, CancellationToken cancellationToken = default)
     {
         var module = await GetModuleAsync();
         await InvokeVoidAsync(module, "beginStageTextFiles", cancellationToken);
-        foreach (var (relPath, bytes) in modifiedTextFiles)
+
+        foreach (var (relativePath, bytes) in modifiedTextFiles)
         {
-            await InvokeVoidAsync(module, "stageTextFile", cancellationToken, relPath, bytes);
+            await InvokeVoidAsync(module, "stageTextFile", cancellationToken, relativePath, bytes);
         }
 
         var workerUrl = $"{config.WorkerUrl}?v={_moduleVersion}";
@@ -233,12 +242,13 @@ public sealed class McePatcherJsInterop : IAsyncDisposable
         var module = await GetModuleAsync();
         await InvokeVoidAsync(module, "beginOutputBlob", cancellationToken);
 
-        await using var fs = new FileStream(localPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-        long total = fs.Length;
-        long sent = 0;
-        byte[] buffer = new byte[ChunkSize];
+        await using var stream = new FileStream(localPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var total = stream.Length;
+        var sent = 0L;
+        var buffer = new byte[ChunkSize];
         int read;
-        while ((read = await fs.ReadAsync(buffer, cancellationToken)) > 0)
+
+        while ((read = await stream.ReadAsync(buffer, cancellationToken)) > 0)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var slice = read == buffer.Length ? buffer : buffer[..read];
@@ -267,6 +277,7 @@ public sealed class McePatcherJsInterop : IAsyncDisposable
             catch
             {
             }
+
             _module = null;
         }
         _selfRef?.Dispose();

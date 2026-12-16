@@ -31,10 +31,10 @@ contentTypeProvider.Mappings[".jar"] = "application/java-archive";
 
 app.UseStaticFiles(new StaticFileOptions { ContentTypeProvider = contentTypeProvider });
 
-app.MapGet("/api/arcore.aar", async (IHttpClientFactory httpFactory, CancellationToken ct) =>
+app.MapGet("/api/arcore.aar", async (IHttpClientFactory httpFactory, CancellationToken cancellationToken) =>
 {
     using var http = httpFactory.CreateClient();
-    var bytes = await http.GetByteArrayAsync(ArCoreUpdater.DownloadUrl, ct);
+    var bytes = await http.GetByteArrayAsync(ArCoreUpdater.DownloadUrl, cancellationToken);
     return Results.File(bytes, "application/octet-stream", "core-arcore.aar");
 });
 ```

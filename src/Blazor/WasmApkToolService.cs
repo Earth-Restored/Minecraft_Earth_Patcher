@@ -43,56 +43,62 @@ public sealed class WasmApkToolService : IApkToolService
 
         foreach (var raw in targetFiles)
         {
-            var rel = raw.Replace('\\', '/');
-            if (rel == "AndroidManifest.xml" || rel == "res/values/strings.xml" || rel.StartsWith("smali/", StringComparison.Ordinal))
+            var relative = raw.Replace('\\', '/');
+            if (relative is "AndroidManifest.xml" || relative is "res/values/strings.xml" || relative.StartsWith("smali/", StringComparison.Ordinal))
             {
-                _compiledTargets.Add(rel);
+                _compiledTargets.Add(relative);
             }
-            else if (rel.StartsWith("res/xml/", StringComparison.Ordinal) && rel.EndsWith(".xml", StringComparison.Ordinal))
+            else if (relative.StartsWith("res/xml/", StringComparison.Ordinal) && relative.EndsWith(".xml", StringComparison.Ordinal))
             {
-                _compiledTargets.Add(rel);
-                resXmlTargets.Add(rel);
+                _compiledTargets.Add(relative);
+                resXmlTargets.Add(relative);
             }
             else
             {
-                rawBinaryTargets.Add(rel);
+                rawBinaryTargets.Add(relative);
             }
         }
 
-        // 1. Build a tiny ~4.5 MB mini-APK containing ONLY AndroidManifest.xml, res/xml/*.xml, resources.arsc, classes.dex,
-        //    and extract raw binary targets (like libgenoa.so) directly in C# (never sent to CheerpJ!).
+        // build a mini-APK containing only AndroidManifest.xml, res/xml/*.xml, resources.arsc, classes.dex, and extract raw binary targets directly in C#
         byte[] miniApkBytes;
         using (var inZip = ZipFile.OpenRead(_localInputApkPath))
         {
             foreach (var rawRel in rawBinaryTargets)
             {
                 var entry = inZip.GetEntry(rawRel);
-                if (entry is null) continue;
+                if (entry is null)
+                {
+                    continue;
+                }
+
                 var outPath = Path.Combine(decodedDir.FullName, rawRel);
                 Directory.CreateDirectory(Path.GetDirectoryName(outPath)!);
                 entry.ExtractToFile(outPath, overwrite: true);
             }
 
-            using var miniMs = new MemoryStream();
-            using (var miniZip = new ZipArchive(miniMs, ZipArchiveMode.Create, leaveOpen: true))
+            using var stream = new MemoryStream();
+            using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
             {
-                var compiledEntries = new List<string> { "AndroidManifest.xml", "resources.arsc", "classes.dex" };
-                compiledEntries.AddRange(resXmlTargets);
+                IEnumerable<string> compiledEntries = ["AndroidManifest.xml", "resources.arsc", "classes.dex", .. resXmlTargets];
 
                 foreach (var entryName in compiledEntries.Distinct(StringComparer.Ordinal))
                 {
-                    var srcEntry = inZip.GetEntry(entryName);
-                    if (srcEntry is null) continue;
-                    var dstEntry = miniZip.CreateEntry(entryName, CompressionLevel.Fastest);
-                    await using var src = srcEntry.Open();
-                    await using var dst = dstEntry.Open();
-                    await src.CopyToAsync(dst, cancellationToken);
+                    var sourceEntry = inZip.GetEntry(entryName);
+                    if (sourceEntry is null)
+                    {
+                        continue;
+                    }
+
+                    var destinationEntry = zip.CreateEntry(entryName, CompressionLevel.Fastest);
+                    await using var source = sourceEntry.Open();
+                    await using var destination = destinationEntry.Open();
+                    await source.CopyToAsync(destination, cancellationToken);
                 }
             }
-            miniApkBytes = miniMs.ToArray();
+            miniApkBytes = stream.ToArray();
         }
 
-        // 2. Send ONLY the tiny mini-APK (~4.5 MB) to CheerpJ to decode XML/ARSC + ~14 smali classes (~300 KB).
+        // send only the mini-APK to CheerpJ to decode XML/ARSC + smali classes
         var targetFilesSpec = string.Join('\n', _compiledTargets);
         Log.Information("Decoding compiled resources & smali in CheerpJ ({Size:N0} byte mini-APK)...", miniApkBytes.Length);
         var manifest = await _js.DecodeCompiledInWorkerAsync(miniApkBytes, targetFilesSpec, _config, cancellationToken);
@@ -113,52 +119,72 @@ public sealed class WasmApkToolService : IApkToolService
                 list.Add(entry.FullName[prefix.Length..]);
             }
         }
+
         return Task.FromResult<IEnumerable<string>?>(list);
     }
 
     public async Task<bool> EncodeAsync(DirectoryInfo decodedDir, FileInfo outputApk, CancellationToken cancellationToken = default)
     {
-        // 1. Send ONLY the ~17 tiny modified text/smali files (~300 KB!) back to CheerpJ
+        // send only the modified text/smali files back to CheerpJ
         var textOverrides = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         var expectedOutputs = new HashSet<string>(StringComparer.Ordinal);
 
-        foreach (var rel in _compiledTargets)
+        foreach (var relative in _compiledTargets)
         {
-            var fullPath = Path.Combine(decodedDir.FullName, rel);
-            if (!File.Exists(fullPath)) continue;
-            textOverrides[rel] = await File.ReadAllBytesAsync(fullPath, cancellationToken);
+            var fullPath = Path.Combine(decodedDir.FullName, relative);
+            if (!File.Exists(fullPath))
+            {
+                continue;
+            }
 
-            if (rel == "AndroidManifest.xml") expectedOutputs.Add("AndroidManifest.xml");
-            else if (rel == "res/values/strings.xml") expectedOutputs.Add("resources.arsc");
-            else if (rel.StartsWith("res/xml/", StringComparison.Ordinal)) expectedOutputs.Add(rel);
-            else if (rel.StartsWith("smali/", StringComparison.Ordinal)) expectedOutputs.Add("classes.dex");
+            textOverrides[relative] = await File.ReadAllBytesAsync(fullPath, cancellationToken);
+
+            if (relative == "AndroidManifest.xml")
+            {
+                expectedOutputs.Add("AndroidManifest.xml");
+            }
+            else if (relative == "res/values/strings.xml")
+            {
+                expectedOutputs.Add("resources.arsc");
+            }
+            else if (relative.StartsWith("res/xml/", StringComparison.Ordinal))
+            {
+                expectedOutputs.Add(relative);
+            }
+            else if (relative.StartsWith("smali/", StringComparison.Ordinal))
+            {
+                expectedOutputs.Add("classes.dex");
+            }
         }
 
         var compiledOutputs = await _js.EncodeCompiledInWorkerAsync(textOverrides, [.. expectedOutputs], _config, cancellationToken);
 
-        // 2. Collect modified lib/** and assets/** files directly from decodedDir (never touched CheerpJ!)
+        // collect modified lib/** and assets/** files directly from decodedDir
         var fileOverrides = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var subName in new[] { "lib", "assets" })
+        foreach (var subName in (IEnumerable<string>)["lib", "assets",])
         {
-            var subDir = Path.Combine(decodedDir.FullName, subName);
-            if (!Directory.Exists(subDir)) continue;
-            foreach (var fullPath in Directory.EnumerateFiles(subDir, "*", SearchOption.AllDirectories))
+            var subDirectory = Path.Combine(decodedDir.FullName, subName);
+            if (!Directory.Exists(subDirectory))
             {
-                var rel = Path.GetRelativePath(decodedDir.FullName, fullPath).Replace('\\', '/');
-                fileOverrides[rel] = fullPath;
+                continue;
+            }
+
+            foreach (var fullPath in Directory.EnumerateFiles(subDirectory, "*", SearchOption.AllDirectories))
+            {
+                var relative = Path.GetRelativePath(decodedDir.FullName, fullPath).Replace('\\', '/');
+                fileOverrides[relative] = fullPath;
             }
         }
 
-        // 3. Stream-rebuild & v1+v2 sign the final APK in pure C# (BouncyCastle)
-        Log.Information("Rebuilding & signing APK in pure C# ({CompiledCount} compiled + {FileCount} binary/asset overrides)...",
-            compiledOutputs.Count, fileOverrides.Count);
+        // stream-rebuild & v1+v2 sign the final APK
+        Log.Information("Rebuilding & signing APK ({CompiledCount} compiled + {FileCount} binary/asset overrides)...", compiledOutputs.Count, fileOverrides.Count);
 
         await PureApkBuilder.BuildAndSignAsync(
             _localInputApkPath,
             outputApk.FullName,
             compiledOutputs,
             fileOverrides,
-            onProgress: p => PatchProgress.ReportProgress(p),
+            onProgress: progress => PatchProgress.ReportProgress(progress),
             cancellationToken: cancellationToken);
 
         return File.Exists(outputApk.FullName);
@@ -174,35 +200,34 @@ public sealed class WasmApkToolService : IApkToolService
     {
         var libsDir = Path.Combine(decodedDir.FullName, "lib", "arm64-v8a");
 
-        // Inspect target native libraries straight from the input APK stream (reads only the ELF header +
-        // program headers, ~1 KB) and only extract/patch a library if a PT_LOAD segment actually has p_align < 16 KB.
-        // This keeps untouched .so files (like 117 MB libgenoa.so) eligible for zero-recompression raw-copy.
-        using (var inZip = ZipFile.OpenRead(_localInputApkPath))
+        // inspect target native libraries straight from the input APK stream and only extract/patch a library if a PT_LOAD segment actually has p_align < 16 KB.
+        using (var inputZip = ZipFile.OpenRead(_localInputApkPath))
         {
             foreach (var fileName in ElfPageSizePatcher.TargetLibraries)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var dest = Path.Combine(libsDir, fileName);
-                if (File.Exists(dest))
+                var destination = Path.Combine(libsDir, fileName);
+                if (File.Exists(destination))
                 {
-                    await ElfPageSizePatcher.PatchFileAsync(dest, cancellationToken);
+                    await ElfPageSizePatcher.PatchFileAsync(destination, cancellationToken);
                     continue;
                 }
 
-                var entry = inZip.GetEntry($"lib/arm64-v8a/{fileName}");
-                if (entry is null) continue;
+                var entry = inputZip.GetEntry($"lib/arm64-v8a/{fileName}");
+                if (entry is null) {continue;
+                }
 
                 bool needsPatch;
-                await using (var s = entry.Open())
+                await using (var entryStream = entry.Open())
                 {
-                    needsPatch = await ElfPageSizePatcher.NeedsPatchingAsync(s, cancellationToken);
+                    needsPatch = await ElfPageSizePatcher.NeedsPatchingAsync(entryStream, cancellationToken);
                 }
 
                 if (needsPatch)
                 {
                     Directory.CreateDirectory(libsDir);
-                    entry.ExtractToFile(dest, overwrite: true);
-                    await ElfPageSizePatcher.PatchFileAsync(dest, cancellationToken);
+                    entry.ExtractToFile(destination, overwrite: true);
+                    await ElfPageSizePatcher.PatchFileAsync(destination, cancellationToken);
                 }
             }
         }

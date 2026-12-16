@@ -59,11 +59,13 @@ internal static class ResourcePackPatcher
             var allRelativeFiles = new HashSet<string>(StringComparer.Ordinal);
             if (existingGenoaBaseRelativePaths is not null)
             {
-                foreach (var rel in existingGenoaBaseRelativePaths)
+                foreach (var relative in existingGenoaBaseRelativePaths)
                 {
-                    var norm = rel.Replace('\\', '/').TrimStart('/');
+                    var norm = relative.Replace('\\', '/').TrimStart('/');
                     if (!string.IsNullOrEmpty(norm))
+                    {
                         allRelativeFiles.Add(norm);
+                    }
                 }
             }
 
@@ -71,7 +73,9 @@ internal static class ResourcePackPatcher
             {
                 var relativePath = file.RelativeTo(resourcePackRoot).Value.Replace('\\', '/').TrimStart('/');
                 if (!string.IsNullOrEmpty(relativePath))
+                {
                     allRelativeFiles.Add(relativePath);
+                }
             }
 
             Log.Information("Generating _ui_defs.json");
@@ -80,16 +84,24 @@ internal static class ResourcePackPatcher
             foreach (var relativePath in allRelativeFiles)
             {
                 if (!relativePath.StartsWith("ui/", StringComparison.OrdinalIgnoreCase))
+                {
                     continue;
+                }
 
                 if (relativePath.StartsWith("ui/animation/", StringComparison.Ordinal))
+                {
                     continue;
+                }
 
                 if (!relativePath.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+                {
                     continue;
+                }
 
                 if (Path.GetFileName(relativePath) is "_ui_defs.json")
+                {
                     continue;
+                }
 
                 contents.Add(relativePath);
             }
@@ -114,7 +126,9 @@ internal static class ResourcePackPatcher
             foreach (var relativePath in allRelativeFiles)
             {
                 if (!relativePath.StartsWith("textures/", StringComparison.OrdinalIgnoreCase))
+                {
                     continue;
+                }
 
                 var extension = Path.GetExtension(relativePath);
                 if (textureTypes.Contains(extension))

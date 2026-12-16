@@ -152,7 +152,7 @@
             AppNameShort = "Solace",
             PackageName = "com.github.earth_restored.solace",
             AndroidOSVersion = _android15Plus ? 15 : 14,
-            ArCoreArchiveStreamProvider = ct => Http.GetStreamAsync("/api/arcore.aar", ct)
+            ArCoreArchiveStreamProvider = cancellationToken => Http.GetStreamAsync("/api/arcore.aar", cancellationToken)
         };
 
         if (_mode == "apk")

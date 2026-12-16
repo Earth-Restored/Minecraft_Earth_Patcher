@@ -98,9 +98,42 @@ jobs:
             PACKAGE_VERSION="$STRIPPED"
           fi
 
-          IFS='.' read -r MAJOR MINOR PATCH <<< "$SEMVER"
-          ANDROID_VERSION_CODE=$(( MAJOR * 10000 + MINOR * 100 + PATCH ))
-          if [ "$ANDROID_VERSION_CODE" -lt 1 ]; then
+          # Map SemVer (+ optional prerelease) to a strictly monotonic Android versionCode (same formula as Solace):
+          # Major * 10_000_000 + Minor * 100_000 + Patch * 1_000 + PreReleaseOffset
+          # (dev/pre: 1..99, alpha.N: 100+N, beta.N: 300+N, rc.N: 500+N, stable: 999)
+          if [[ "$STRIPPED" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-([0-9A-Za-z.-]+))?(\+.*)?$ ]]; then
+            MAJOR=$((10#${BASH_REMATCH[1]}))
+            MINOR=$((10#${BASH_REMATCH[2]}))
+            PATCH=$((10#${BASH_REMATCH[3]}))
+            PRE="${BASH_REMATCH[5]}"
+
+            PRE_OFFSET=999
+            if [ -n "$PRE" ]; then
+              PRE_LOWER=$(printf '%s' "$PRE" | tr '[:upper:]' '[:lower:]')
+              PRE_LABEL="$PRE_LOWER"
+              PRE_NUM=1
+              if [[ "$PRE_LOWER" =~ ^([a-z]+)[.-]?([0-9]+)? ]]; then
+                PRE_LABEL="${BASH_REMATCH[1]}"
+                if [ -n "${BASH_REMATCH[2]}" ]; then
+                  PRE_NUM=$((10#${BASH_REMATCH[2]}))
+                fi
+              fi
+              if [ "$PRE_NUM" -lt 1 ]; then PRE_NUM=1; fi
+              if [ "$PRE_NUM" -gt 199 ]; then PRE_NUM=199; fi
+
+              case "$PRE_LABEL" in
+                alpha) PRE_OFFSET=$((100 + PRE_NUM)) ;;
+                beta)  PRE_OFFSET=$((300 + PRE_NUM)) ;;
+                rc)    PRE_OFFSET=$((500 + PRE_NUM)) ;;
+                *)
+                  if [ "$PRE_NUM" -gt 99 ]; then PRE_NUM=99; fi
+                  PRE_OFFSET=$PRE_NUM
+                  ;;
+              esac
+            fi
+
+            ANDROID_VERSION_CODE=$(( MAJOR * 10000000 + MINOR * 100000 + PATCH * 1000 + PRE_OFFSET ))
+          else
             ANDROID_VERSION_CODE=1
           fi
 

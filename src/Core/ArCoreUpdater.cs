@@ -13,8 +13,8 @@ public static class ArCoreUpdater
 
     public static async Task UpdateArCoreLibs(DirectoryInfo decodedDir, CancellationToken cancellationToken = default)
     {
-        await using var fs = File.OpenRead(FileName);
-        await UpdateArCoreLibs(decodedDir, fs, cancellationToken);
+        await using var stream = File.OpenRead(FileName);
+        await UpdateArCoreLibs(decodedDir, stream, cancellationToken);
     }
 
     public static async Task UpdateArCoreLibs(DirectoryInfo decodedDir, Stream arcoreArchiveStream, CancellationToken cancellationToken = default)
@@ -24,7 +24,7 @@ public static class ArCoreUpdater
         var libsDir = Path.Combine(decodedDir.FullName, "lib", "arm64-v8a");
         Directory.CreateDirectory(libsDir);
 
-        Stream zipSource = arcoreArchiveStream;
+        var zipSource = arcoreArchiveStream;
         MemoryStream? bufferedStream = null;
         if (!arcoreArchiveStream.CanSeek)
         {
@@ -49,7 +49,9 @@ public static class ArCoreUpdater
         finally
         {
             if (bufferedStream is not null)
+            {
                 await bufferedStream.DisposeAsync();
+            }
         }
 
         Log.Debug("Done");
@@ -57,8 +59,8 @@ public static class ArCoreUpdater
 
     private static async Task ExtractEntryAsync(ZipArchiveEntry entry, string destinationPath, CancellationToken cancellationToken)
     {
-        await using var src = entry.Open();
-        await using var dst = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None);
-        await src.CopyToAsync(dst, cancellationToken);
+        await using var source = entry.Open();
+        await using var destination = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None);
+        await source.CopyToAsync(destination, cancellationToken);
     }
 }

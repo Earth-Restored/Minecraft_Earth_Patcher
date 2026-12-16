@@ -34,7 +34,11 @@ public sealed class McePatcherWasmService : IDisposable
 
     private static void EnsureSerilogSink()
     {
-        if (_serilogConfigured) return;
+        if (_serilogConfigured)
+        {
+            return;
+        }
+
         _serilogConfigured = true;
         Log.Logger = new LoggerConfiguration()
             .MinimumLevel.Debug()
@@ -44,27 +48,43 @@ public sealed class McePatcherWasmService : IDisposable
 
     private void HandleStepStarted(string title)
     {
-        if (!IsRunning) return;
+        if (!IsRunning)
+        {
+            return;
+        }
+
         StartStep(title);
     }
 
     private void HandleProgressChanged(double fraction)
     {
-        if (!IsRunning || _currentStep is null) return;
+        if (!IsRunning || _currentStep is null)
+        {
+            return;
+        }
+
         _currentStep.Progress = fraction;
         StateChanged?.Invoke();
     }
 
     private void HandleWorkerLog(string message, LogEventLevel level)
     {
-        if (!IsRunning) return;
+        if (!IsRunning)
+        {
+            return;
+        }
+
         (_currentStep ?? StartStep("Preparing")).AddLog(new WasmLogLine(message, level, DateTimeOffset.Now));
         StateChanged?.Invoke();
     }
 
     private void HandleSerilogLine(WasmLogLine line)
     {
-        if (!IsRunning) return;
+        if (!IsRunning)
+        {
+            return;
+        }
+
         (_currentStep ?? StartStep("Preparing")).AddLog(line);
         StateChanged?.Invoke();
     }
@@ -115,11 +135,7 @@ public sealed class McePatcherWasmService : IDisposable
     public async Task<bool> VerifyIpaHashAsync(SelectedBrowserFile ipaFile, Action<double>? onProgress = null, CancellationToken cancellationToken = default)
         => string.Equals(await _js.ComputeFileSha256HexAsync(ipaFile, onProgress, cancellationToken), IpaProcessor.IpaHash, StringComparison.OrdinalIgnoreCase);
 
-    public async Task<bool> PatchApkAsync(
-        SelectedBrowserFile apkFile,
-        SelectedBrowserFile? resourcePackFile,
-        WasmServerConfig config,
-        CancellationToken cancellationToken = default)
+    public async Task<bool> PatchApkAsync(SelectedBrowserFile apkFile, SelectedBrowserFile? resourcePackFile, WasmServerConfig config, CancellationToken cancellationToken = default)
     {
         BeginRun();
         var workRoot = Path.Combine(Path.GetTempPath(), $"mcep_apk_{Guid.NewGuid():N}");
@@ -141,8 +157,8 @@ public sealed class McePatcherWasmService : IDisposable
                 await _js.CopyBrowserFileToLocalPathAsync(resourcePackFile, localResourcePackPath, p => PatchProgress.ReportProgress(p), cancellationToken);
             }
 
-            var locatorProto = config.LocatorProtocol == PatchProtocol.Http ? "http" : "https";
-            var loginProto = config.LoginServerProtocol == PatchProtocol.Http ? "http" : "https";
+            var locatorProtocol = config.LocatorProtocol is PatchProtocol.Http ? "http" : "https";
+            var loginProtocol = config.LoginServerProtocol is PatchProtocol.Http ? "http" : "https";
 
             var patches = new List<string>
             {
@@ -163,25 +179,25 @@ public sealed class McePatcherWasmService : IDisposable
                 "add-arcore-apikey"
             };
 
-            if (config.LocatorProtocol == PatchProtocol.Http || config.LoginServerProtocol == PatchProtocol.Http)
+            if (config.LocatorProtocol is PatchProtocol.Http || config.LoginServerProtocol is PatchProtocol.Http)
             {
                 patches.Add("allow-http");
             }
 
             var variables = new List<string>
             {
-                $"locatorprotocol={locatorProto}://",
+                $"locatorprotocol={locatorProtocol}://",
                 $"locatorhostname={config.LocatorHostname}",
                 $"app_name={config.AppName}",
                 $"app_name_short={config.AppNameShort}",
                 $"package_name={config.PackageName}",
-                $"liveprotocol={loginProto}://{config.LoginServerHostname}/",
+                $"liveprotocol={loginProtocol}://{config.LoginServerHostname}/",
                 "livehostname=live.com",
-                $"playfabprotocol={loginProto}://{config.LoginServerHostname}/",
+                $"playfabprotocol={loginProtocol}://{config.LoginServerHostname}/",
                 "playfabhostname=playfabapi.com",
-                $"xboxabprotocol={loginProto}://{config.LoginServerHostname}/",
+                $"xboxabprotocol={loginProtocol}://{config.LoginServerHostname}/",
                 "xboxabhostname=xboxab.com",
-                $"xboxliveprotocol={loginProto}://{config.LoginServerHostname}/",
+                $"xboxliveprotocol={loginProtocol}://{config.LoginServerHostname}/",
                 "xboxlivehostname=xboxlive.com",
                 $"skinpackkey={config.SkinPackKey}",
             };
@@ -199,26 +215,33 @@ public sealed class McePatcherWasmService : IDisposable
             };
 
             var toolService = new WasmApkToolService(_js, localInApk, config);
-            bool ok = await ApkProcessor.Run(options, toolService);
+            var ok = await ApkProcessor.Run(options, toolService);
             if (!ok)
             {
                 FinishRun(false, "APK patching failed. Expand the failed step for details.");
                 return false;
             }
 
-            if (File.Exists(localInApk)) File.Delete(localInApk);
-            if (Directory.Exists(options.DecodedDir)) Directory.Delete(options.DecodedDir, true);
+            if (File.Exists(localInApk))
+            {
+                File.Delete(localInApk);
+            }
+
+            if (Directory.Exists(options.DecodedDir))
+            {
+                Directory.Delete(options.DecodedDir, true);
+            }
 
             PatchProgress.BeginStep("Preparing download");
-            await _js.PrepareLocalFileForDownloadAsync(localOutApk, "application/vnd.android.package-archive", p => PatchProgress.ReportProgress(p), cancellationToken);
+            await _js.PrepareLocalFileForDownloadAsync(localOutApk, "application/vnd.android.package-archive", progress => PatchProgress.ReportProgress(progress), cancellationToken);
 
             FinishRun(true);
             return true;
         }
-        catch (Exception ex)
+        catch (Exception exception)
         {
-            Log.Error(ex, "APK patching failed in WASM");
-            FinishRun(false, ex.Message);
+            Log.Error(exception, "APK patching failed in WASM");
+            FinishRun(false, exception.Message);
             return false;
         }
         finally
@@ -226,7 +249,9 @@ public sealed class McePatcherWasmService : IDisposable
             try
             {
                 if (Directory.Exists(workRoot))
+                {
                     Directory.Delete(workRoot, true);
+                }
             }
             catch
             {
@@ -234,10 +259,7 @@ public sealed class McePatcherWasmService : IDisposable
         }
     }
 
-    public async Task<bool> PatchIpaAsync(
-        SelectedBrowserFile ipaFile,
-        WasmServerConfig config,
-        CancellationToken cancellationToken = default)
+    public async Task<bool> PatchIpaAsync(SelectedBrowserFile ipaFile, WasmServerConfig config, CancellationToken cancellationToken = default)
     {
         BeginRun();
         var workRoot = Path.Combine(Path.GetTempPath(), $"mcep_ipa_{Guid.NewGuid():N}");
@@ -249,7 +271,7 @@ public sealed class McePatcherWasmService : IDisposable
             var localOutIpa = Path.Combine(workRoot, "output.ipa");
 
             PatchProgress.BeginStep("Reading IPA");
-            await _js.CopyBrowserFileToLocalPathAsync(ipaFile, localInIpa, p => PatchProgress.ReportProgress(p), cancellationToken);
+            await _js.CopyBrowserFileToLocalPathAsync(ipaFile, localInIpa, progress => PatchProgress.ReportProgress(progress), cancellationToken);
 
             var options = new IpaProcessor.Options
             {
@@ -279,7 +301,8 @@ public sealed class McePatcherWasmService : IDisposable
             await using (var inStream = new FileStream(localInIpa, FileMode.Open, FileAccess.Read, FileShare.Read))
             await using (var outStream = new FileStream(localOutIpa, FileMode.Create, FileAccess.ReadWrite, FileShare.None))
             {
-                bool ok = await IpaProcessor.RunAsync(inStream, outStream, options, cancellationToken);
+                var ok = await IpaProcessor.RunAsync(inStream, outStream, options, cancellationToken);
+
                 if (!ok)
                 {
                     FinishRun(false, "IPA patching failed. Expand the failed step for details.");
@@ -287,18 +310,21 @@ public sealed class McePatcherWasmService : IDisposable
                 }
             }
 
-            if (File.Exists(localInIpa)) File.Delete(localInIpa);
+            if (File.Exists(localInIpa))
+            {
+                File.Delete(localInIpa);
+            }
 
             PatchProgress.BeginStep("Preparing download");
-            await _js.PrepareLocalFileForDownloadAsync(localOutIpa, "application/octet-stream", p => PatchProgress.ReportProgress(p), cancellationToken);
+            await _js.PrepareLocalFileForDownloadAsync(localOutIpa, "application/octet-stream", progress => PatchProgress.ReportProgress(progress), cancellationToken);
 
             FinishRun(true);
             return true;
         }
-        catch (Exception ex)
+        catch (Exception exception)
         {
-            Log.Error(ex, "IPA patching failed in WASM");
-            FinishRun(false, ex.Message);
+            Log.Error(exception, "IPA patching failed in WASM");
+            FinishRun(false, exception.Message);
             return false;
         }
         finally
@@ -306,7 +332,9 @@ public sealed class McePatcherWasmService : IDisposable
             try
             {
                 if (Directory.Exists(workRoot))
+                {
                     Directory.Delete(workRoot, true);
+                }
             }
             catch
             {
@@ -318,7 +346,7 @@ public sealed class McePatcherWasmService : IDisposable
         => _js.TriggerPendingDownloadAsync(fileName);
 
     public string GetAllLogsText()
-        => string.Join("\n\n", _steps.Select(s => $"===== {s.Title} =====\n{s.GetLogText()}"));
+        => string.Join("\n\n", _steps.Select(step => $"===== {step.Title} =====\n{step.GetLogText()}"));
 
     public void Dispose()
     {

@@ -47,11 +47,6 @@ import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
-/**
- * Pure-Java bridge operating ONLY on the ~10 MB of compiled Android files
- * (AndroidManifest.xml, res/xml/*.xml, resources.arsc, classes.dex) inside a mini-APK ZIP.
- * Never touches libgenoa.so, resource packs, or full 200 MB APKs.
- */
 public class WasmBridge {
 
     public static boolean decodeCompiled(String miniApkPath, String outDirPath, String targetFilesSpec) {
@@ -166,7 +161,7 @@ public class WasmBridge {
             deleteRecursive(outDir);
             outDir.mkdirs();
 
-            // 1. Re-encode AndroidManifest.xml, res/xml/*.xml, resources.arsc via ARSCLib
+            // re-encode AndroidManifest.xml, res/xml/*.xml, resources.arsc via ARSCLib
             File manifestFile = new File(patchDir, "AndroidManifest.xml");
             File stringsFile = new File(patchDir, "res/values/strings.xml");
             List<File> resXmlFiles = collectFilesUnder(new File(patchDir, "res/xml"), ".xml");
@@ -227,7 +222,7 @@ public class WasmBridge {
                 }
             }
 
-            // 2. Reassemble modified smali classes and merge into classes.dex
+            // reassemble modified smali classes and merge into classes.dex
             List<File> smaliFiles = collectFilesUnder(new File(patchDir, "smali"), ".smali");
             if (!smaliFiles.isEmpty()) {
                 System.out.println("[WasmBridge] Reassembling " + smaliFiles.size() + " modified smali classes...");

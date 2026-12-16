@@ -12,17 +12,17 @@ var arCoreLock = new SemaphoreSlim(1, 1);
 
 // Same-origin cached ARCore .aar endpoint (avoids CORS on dl.google.com).
 // Consumers of MCEPatcher.Blazor can expose an endpoint like this or supply any Stream provider.
-app.MapGet("/api/arcore.aar", async (IHttpClientFactory httpFactory, CancellationToken ct) =>
+app.MapGet("/api/arcore.aar", async (IHttpClientFactory httpFactory, CancellationToken cancellationToken) =>
 {
     if (cachedArCoreBytes is null)
     {
-        await arCoreLock.WaitAsync(ct);
+        await arCoreLock.WaitAsync(cancellationToken);
         try
         {
             if (cachedArCoreBytes is null)
             {
                 using var http = httpFactory.CreateClient();
-                cachedArCoreBytes = await http.GetByteArrayAsync(ArCoreUpdater.DownloadUrl, ct);
+                cachedArCoreBytes = await http.GetByteArrayAsync(ArCoreUpdater.DownloadUrl, cancellationToken);
             }
         }
         finally
@@ -41,11 +41,11 @@ app.UseBlazorFrameworkFiles();
 app.UseStaticFiles(new StaticFileOptions
 {
     ContentTypeProvider = contentTypeProvider,
-    OnPrepareResponse = ctx =>
+    OnPrepareResponse = responseContext =>
     {
         if (app.Environment.IsDevelopment())
         {
-            ctx.Context.Response.Headers.CacheControl = "no-cache, no-store, must-revalidate";
+            responseContext.Context.Response.Headers.CacheControl = "no-cache, no-store, must-revalidate";
         }
     }
 });

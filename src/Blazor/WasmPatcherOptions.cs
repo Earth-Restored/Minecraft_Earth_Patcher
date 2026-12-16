@@ -2,12 +2,16 @@ using MCEPatcher.Core;
 
 namespace MCEPatcher.Blazor;
 
-public sealed record SelectedBrowserFile(string HandleId, string Name, long Size);
+public sealed record SelectedBrowserFile(
+    string HandleId,
+    string Name,
+    long Size
+);
 
 public enum PatchProtocol
 {
     Http = 0,
-    Https = 1
+    Https = 1,
 }
 
 public sealed class WasmServerConfig
@@ -28,7 +32,6 @@ public sealed class WasmServerConfig
 
     /// <summary>
     /// Optional provider returning a readable stream of the ARCore .aar (ZIP) archive.
-    /// Typically fetches from a same-origin endpoint on the portal server to avoid CORS on dl.google.com.
     /// </summary>
     public Func<CancellationToken, Task<Stream>>? ArCoreArchiveStreamProvider { get; set; }
 

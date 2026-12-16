@@ -1,6 +1,6 @@
 // CheerpJ Web Worker for pure-Java ARSCLib + Google baksmali/smali.
 // ONLY ever receives the ~4.5 MB mini-APK (AndroidManifest.xml, res/xml/*.xml, resources.arsc, classes.dex)
-// and the ~17 tiny patched text/smali files (~300 KB). Never touches libgenoa.so, resource packs, or 200 MB APKs.
+// and the ~17 patched text/smali files (~300 KB). Never touches libgenoa.so, resource packs, or 200 MB APKs.
 
 let initialized = false;
 let cachedLib = null;
@@ -17,14 +17,20 @@ function postProgress(fraction) {
 async function prefetchWithProgress(url, label, startFrac, endFrac) {
     try {
         const res = await fetch(url);
-        if (!res.ok || !res.body) return;
+        if (!res.ok || !res.body) {
+            return;
+        }
+
         const total = Number(res.headers.get("content-length") || 0);
         const reader = res.body.getReader();
         let received = 0;
         let lastPct = -1;
         while (true) {
             const { done, value } = await reader.read();
-            if (done) break;
+            if (done) {
+                break;
+            }
+
             received += value.byteLength;
             if (total > 0) {
                 const ratio = Math.min(1, received / total);
@@ -35,6 +41,7 @@ async function prefetchWithProgress(url, label, startFrac, endFrac) {
                 }
             }
         }
+
         postLog(`Downloaded ${label} (${(received / (1024 * 1024)).toFixed(1)} MB).`);
     } catch {
         // Non-fatal: CheerpJ will still fetch normally
@@ -42,7 +49,9 @@ async function prefetchWithProgress(url, label, startFrac, endFrac) {
 }
 
 async function ensureInit(loaderUrl, jarUrl) {
-    if (initialized) return;
+    if (initialized) {
+        return;
+    }
 
     const effectiveLoader = loaderUrl || "https://cjrtnc.leaningtech.com/5.0/loader.js";
     postLog("Loading CheerpJ runtime...");
@@ -96,10 +105,12 @@ self.onmessage = async (event) => {
                 const targets = targetFilesSpec.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
                 for (const rel of targets) {
                     const blob = await cjFileBlob(`/files/decoded/${rel}`);
+
                     if (blob) {
                         files[rel] = new Uint8Array(await blob.arrayBuffer());
                     }
                 }
+
                 self.postMessage({ id, ok: true, files });
                 break;
             }
@@ -122,6 +133,7 @@ self.onmessage = async (event) => {
                     if (parent) {
                         await parent.mkdirs();
                     }
+
                     const srcNio = await PathsClass.get(srcPath, []);
                     const dstNio = await PathsClass.get(dstPath, []);
                     const allBytes = await FilesClass.readAllBytes(srcNio);
@@ -136,8 +148,10 @@ self.onmessage = async (event) => {
 
                 const encodedNames = msg.expectedOutputs || ["AndroidManifest.xml", "resources.arsc", "res/xml/network_security_config.xml", "classes.dex"];
                 const outputs = {};
+
                 for (const rel of encodedNames) {
                     const blob = await cjFileBlob(`/files/encoded/${rel}`);
+
                     if (blob) {
                         outputs[rel] = new Uint8Array(await blob.arrayBuffer());
                     }
