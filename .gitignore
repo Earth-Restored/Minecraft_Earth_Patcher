@@ -471,3 +471,4 @@ patchelf-*/
 *.keystore
 *.jks
 *.bks
+src/Blazor/wwwroot/mcepatcher-wasm-bridge.jar

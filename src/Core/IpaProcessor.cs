@@ -21,235 +21,354 @@ public static class IpaProcessor
 
     public static async Task<bool> Run(Options options)
     {
+        string inputIpa = options.InIpa;
+        string outputIpa = options.OutIpa;
+
+        if (!File.Exists(inputIpa))
+        {
+            Log.Fatal($"In ipa '{inputIpa}' doesn't exist");
+            return false;
+        }
+
+        if (string.Equals(Path.GetFullPath(inputIpa), Path.GetFullPath(outputIpa), StringComparison.OrdinalIgnoreCase))
+        {
+            Log.Fatal("Input and output IPA paths must be different");
+            return false;
+        }
+
+        await using var inputStream = new FileStream(inputIpa, FileMode.Open, FileAccess.Read, FileShare.Read);
+        await using var outputStream = new FileStream(outputIpa, FileMode.Create, FileAccess.ReadWrite, FileShare.None);
+        return await RunAsync(inputStream, outputStream, options);
+    }
+
+    public static async Task<bool> RunAsync(Stream inIpaStream, Stream outIpaStream, Options options, CancellationToken cancellationToken = default)
+    {
         Autonomous = options.Autonomous;
 
-        string inIpa = options.InIpa;
-        string outIpa = options.OutIpa;
-        string decodedDir = options.DecodedDir;
+        var locatorProtocol = options.LocatorProtocol is 0 ? "http://" : "https://";
+        var locatorBaseUrl = $"{locatorProtocol}{options.LocatorHostname}";
 
-        if (!File.Exists(inIpa))
+        PatchProgress.BeginStep("Extracting IPA binaries");
+        await YieldIfBrowserAsync(cancellationToken);
+
+        using var inZip = new ZipArchive(inIpaStream, ZipArchiveMode.Read, leaveOpen: true);
+
+        string? appEntryPrefix = null;
+        foreach (var entry in inZip.Entries)
         {
-            Log.Fatal($"In ipa '{inIpa}' doesn't exist");
-            return false;
+            if (entry.FullName.StartsWith("Payload/", StringComparison.OrdinalIgnoreCase))
+            {
+                var rest = entry.FullName.AsSpan("Payload/".Length);
+                var slash = rest.IndexOf('/');
+                if (slash > 0 && rest[..slash].EndsWith(".app", StringComparison.OrdinalIgnoreCase))
+                {
+                    appEntryPrefix = $"Payload/{rest[..slash]}/";
+                    break;
+                }
+            }
         }
 
-        string locatorProtocol = options.LocatorProtocol == 0 ? "http://" : "https://";
-        string locatorBaseUrl = $"{locatorProtocol}{options.LocatorHostname}";
-
-        PatchProgress.BeginStep("Extracting IPA");
-        if (Directory.Exists(decodedDir))
-            Directory.Delete(decodedDir, true);
-
-        ZipFile.ExtractToDirectory(inIpa, decodedDir);
-        Log.Debug("Done");
-
-        string payloadDir = Path.Combine(decodedDir, "Payload");
-        if (!Directory.Exists(payloadDir))
-        {
-            Log.Fatal("IPA doesn't contain a Payload directory");
-            return false;
-        }
-
-        var appDirs = Directory.GetDirectories(payloadDir, "*.app");
-        if (appDirs.Length == 0)
+        if (appEntryPrefix is null)
         {
             Log.Fatal("No .app bundle found in Payload");
             return false;
         }
 
-        string appDir = appDirs[0];
-        string exePath = Path.Combine(appDir, "minecraftearthtf");
+        var exeEntryName = $"{appEntryPrefix}minecraftearthtf";
+        var xalEntryName = $"{appEntryPrefix}Frameworks/Xal.framework/Xal";
+        var plistEntryName = $"{appEntryPrefix}Info.plist";
 
-        if (!File.Exists(exePath))
+        var exeEntry = FindEntry(inZip, exeEntryName);
+        if (exeEntry is null)
         {
-            Log.Fatal($"Main executable not found at '{exePath}'");
+            Log.Fatal($"Main executable not found at '{exeEntryName}'");
             return false;
         }
 
+        var exeData = await ReadEntryBytesAsync(exeEntry, progress => PatchProgress.ReportProgress(progress * 0.90), cancellationToken);
+
+        var xalEntry = FindEntry(inZip, xalEntryName);
+        byte[]? xalData = null;
+        if (options.ChangeXalAuthAddress || options.ForceInAppWebView)
+        {
+            if (xalEntry is null)
+            {
+                Log.Fatal($"Xal framework not found at '{xalEntryName}'");
+                return false;
+            }
+
+            xalData = await ReadEntryBytesAsync(xalEntry, progress => PatchProgress.ReportProgress(0.90 + progress * 0.08), cancellationToken);
+        }
+
+        var plistEntry = FindEntry(inZip, plistEntryName);
+        var plistText = plistEntry is not null ? Encoding.UTF8.GetString(await ReadEntryBytesAsync(plistEntry, null, cancellationToken)) : null;
+        PatchProgress.ReportProgress(1.0);
+
+        Log.Debug("Done");
+
         PatchProgress.BeginStep("Applying patches");
+        await YieldIfBrowserAsync(cancellationToken);
 
         if (options.ChangeLocatorAddress)
         {
             Log.Information("Patching locator address");
-            byte[] searchBytes = Encoding.ASCII.GetBytes("https://locator.mceserv.net");
-            byte[] replaceBytes = AsciiToFixedBytes(locatorBaseUrl, 27);
-            GlobalReplaceBytes(exePath, searchBytes, replaceBytes);
+            var searchBytes = Encoding.ASCII.GetBytes("https://locator.mceserv.net");
+            var replaceBytes = AsciiToFixedBytes(locatorBaseUrl, 27);
+            GlobalReplaceBytes(exeData, searchBytes, replaceBytes);
             Log.Debug("Done");
+            PatchProgress.ReportProgress(0.15);
+            await YieldIfBrowserAsync(cancellationToken);
         }
 
         if (options.DisableSunsetTimeCheck)
         {
             Log.Information("Disabling sunset time check");
             byte[] sunsetPatch = [0xE1, 0x05, 0x00, 0x54];
-            PatchAtOffset(exePath, 0x1129080, sunsetPatch);
+            Array.Copy(sunsetPatch, 0, exeData, 0x1129080, sunsetPatch.Length);
             Log.Debug("Done");
         }
 
         if (options.DisableSpeedLimit)
         {
             Log.Information("Disabling moving-too-fast speed limit");
-            PatchSpeedLimit(exePath);
+            PatchSpeedLimit(exeData);
             Log.Debug("Done");
+            PatchProgress.ReportProgress(0.30);
+            await YieldIfBrowserAsync(cancellationToken);
         }
 
         Log.Information("Aligning symbol string table");
-        AlignSymbolStringTable(exePath);
+        AlignSymbolStringTable(exeData);
         Log.Debug("Done");
+        PatchProgress.ReportProgress(0.45);
+        await YieldIfBrowserAsync(cancellationToken);
 
-        if (options.RemoveDrm)
-        {
-            Log.Information("Removing DRM and code signature");
-            RemoveDrm(appDir);
-            Log.Debug("Done");
-        }
-
-        if (options.ChangeAppName && !string.IsNullOrWhiteSpace(options.AppName))
+        if (options.ChangeAppName && !string.IsNullOrWhiteSpace(options.AppName) && plistText is not null)
         {
             Log.Information($"Changing app name to '{options.AppName}'");
-            PatchAppName(appDir, options.AppName);
+            plistText = PatchAppNameText(plistText, options.AppName);
             Log.Debug("Done");
         }
 
-        if (options.ChangeXalAuthAddress)
+        if (options.ChangeXalAuthAddress && xalData is not null)
         {
-            string xalPath = Path.Combine(appDir, "Frameworks", "Xal.framework", "Xal");
-            if (!File.Exists(xalPath))
-            {
-                Log.Fatal($"Xal framework not found at '{xalPath}'");
-                return false;
-            }
-
-            string xalScheme = options.XalProtocol.HasValue
-                ? (options.XalProtocol.Value == 0 ? "http" : "https")
-                : (options.Protocol == 0 ? "http" : "https");
-            string xalHostname = string.IsNullOrWhiteSpace(options.XalHostname)
+            var xalScheme = options.XalProtocol.HasValue
+                ? (options.XalProtocol.Value is 0 ? "http" : "https")
+                : (options.Protocol is 0 ? "http" : "https");
+            var xalHostname = string.IsNullOrWhiteSpace(options.XalHostname)
                 ? options.Hostname.Trim().ToLowerInvariant()
                 : options.XalHostname.Trim().ToLowerInvariant();
 
             Log.Information("Patching Xal auth address");
-            PatchXalAuth(xalPath, xalScheme, xalHostname);
+            PatchXalAuth(xalData, xalScheme, xalHostname);
             Log.Debug("Done");
         }
 
-        if (options.ForceInAppWebView)
+        if (options.ForceInAppWebView && xalData is not null)
         {
-            string xalPath = Path.Combine(appDir, "Frameworks", "Xal.framework", "Xal");
-            if (!File.Exists(xalPath))
-            {
-                Log.Fatal($"Xal framework not found at '{xalPath}'");
-                return false;
-            }
-
             Log.Information("Patching Xal web auth presentation");
-            PatchXalWebViewPresentation(xalPath);
+            PatchXalWebViewPresentation(xalData);
             Log.Debug("Done");
         }
 
-        Log.Information("Patching ATS exceptions for redirected endpoints");
-        PatchInfoPlistAts(appDir,
-            options.Hostname?.Trim()?.ToLowerInvariant(),
-            options.LocatorHostname?.Trim()?.ToLowerInvariant(),
-            options.XalHostname?.Trim()?.ToLowerInvariant(),
-            options.PlayfabApiHostname?.Trim()?.ToLowerInvariant(),
-            options.XboxABHostname?.Trim()?.ToLowerInvariant(),
-            options.XboxLiveHostname?.Trim()?.ToLowerInvariant());
-        Log.Debug("Done");
+        if (plistText is not null)
+        {
+            Log.Information("Patching ATS exceptions for redirected endpoints");
+            plistText = PatchInfoPlistAtsText(plistText,
+                options.Hostname?.Trim()?.ToLowerInvariant(),
+                options.LocatorHostname?.Trim()?.ToLowerInvariant(),
+                options.XalHostname?.Trim()?.ToLowerInvariant(),
+                options.PlayfabApiHostname?.Trim()?.ToLowerInvariant(),
+                options.XboxABHostname?.Trim()?.ToLowerInvariant(),
+                options.XboxLiveHostname?.Trim()?.ToLowerInvariant());
+            Log.Debug("Done");
+        }
 
         if (options.ChangePlayfabApiAddress || options.ChangeXboxABAddress || options.ChangeXboxLiveAddress)
         {
             Log.Information("Patching service endpoints");
-            PatchServiceEndpoints(exePath,
+            PatchServiceEndpoints(exeData,
                 options.Protocol == 0 ? "http" : "https",
                 options.Hostname?.Trim()?.ToLowerInvariant() ?? "",
                 options.ChangeXboxLiveAddress,
                 options.ChangeXboxABAddress,
                 options.ChangePlayfabApiAddress,
-                options.XboxLiveProtocol.HasValue ? (options.XboxLiveProtocol.Value == 0 ? "http" : "https") : null,
+                options.XboxLiveProtocol.HasValue ? (options.XboxLiveProtocol.Value is 0 ? "http" : "https") : null,
                 options.XboxLiveHostname,
-                options.XboxABProtocol.HasValue ? (options.XboxABProtocol.Value == 0 ? "http" : "https") : null,
+                options.XboxABProtocol.HasValue ? (options.XboxABProtocol.Value is 0 ? "http" : "https") : null,
                 options.XboxABHostname,
-                options.PlayfabApiProtocol.HasValue ? (options.PlayfabApiProtocol.Value == 0 ? "http" : "https") : null,
+                options.PlayfabApiProtocol.HasValue ? (options.PlayfabApiProtocol.Value is 0 ? "http" : "https") : null,
                 options.PlayfabApiHostname);
             Log.Debug("Done");
+            PatchProgress.ReportProgress(0.75);
+            await YieldIfBrowserAsync(cancellationToken);
         }
 
         if (options.ChangeSkinPackKey)
         {
             Log.Information("Patching skin pack encryption key");
-            PatchSkinPackKey(exePath, options.SkinPackKey);
+            PatchSkinPackKey(exeData, options.SkinPackKey);
             Log.Debug("Done");
+            PatchProgress.ReportProgress(0.90);
+            await YieldIfBrowserAsync(cancellationToken);
         }
 
         if (options.ForceInteractiveSignIn)
         {
             Log.Information("Forcing interactive sign-in");
-            PatchForceInteractiveSignIn(exePath);
+            PatchForceInteractiveSignIn(exeData);
             Log.Debug("Done");
         }
 
+        PatchProgress.ReportProgress(1.0);
         PatchProgress.BeginStep("Building IPA");
-        if (string.Equals(Path.GetFullPath(inIpa), Path.GetFullPath(outIpa), StringComparison.OrdinalIgnoreCase))
-        {
-            Log.Fatal("Input and output IPA paths must be different");
-            return false;
-        }
+        await YieldIfBrowserAsync(cancellationToken);
 
-        string appEntryPrefix = $"Payload/{Path.GetFileName(appDir)}/";
-        var patchedFiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        var patchedBuffers = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
         {
-            [$"{appEntryPrefix}Info.plist"] = Path.Combine(appDir, "Info.plist"),
-            [$"{appEntryPrefix}minecraftearthtf"] = exePath,
-            [$"{appEntryPrefix}Frameworks/Xal.framework/Xal"] = Path.Combine(appDir, "Frameworks", "Xal.framework", "Xal"),
+            [exeEntryName] = exeData,
         };
 
-        // Write a new archive instead of updating a copy of the original in place. The original IPA's entries use
-        // data descriptors and have "version made by" 0, so ZipArchiveMode.Update treats every entry as changed and
-        // rewrites the headers in front of the first removed entry in place, dropping the 16-byte descriptors but not
-        // moving the data. Each of those headers ends up further from its data than the one before, so the entries are corrupt.
-        using (var inZip = ZipFile.OpenRead(inIpa))
-        using (var outStream = new FileStream(outIpa, FileMode.Create, FileAccess.ReadWrite))
-        using (var outZip = new ZipArchive(outStream, ZipArchiveMode.Create))
+        if (xalData is not null)
         {
-            foreach (var entry in inZip.Entries)
+            patchedBuffers[xalEntryName] = xalData;
+        }
+
+        if (plistText is not null)
+        {
+            patchedBuffers[plistEntryName] = new UTF8Encoding(false).GetBytes(plistText);
+        }
+
+        // dispose ZipArchive reader and use RawZipRebuilder so untouched entries are raw-copied while only the 3 patched files are re-compressed, preserving ExternalAttributes
+        inZip.Dispose();
+
+        var rawEntries = RawZipRebuilder.ReadCentralDirectory(inIpaStream);
+        var writer = new RawZipRebuilder.Writer(outIpaStream);
+        var compressLevel = OperatingSystem.IsBrowser() ? CompressionLevel.Fastest : CompressionLevel.Optimal;
+
+        var totalWeight = 0L;
+        foreach (var entry in rawEntries)
+        {
+            if (options.RemoveDrm
+                && entry.Name.StartsWith(appEntryPrefix, StringComparison.OrdinalIgnoreCase)
+                && (IsDirectChildEntry(entry.Name, appEntryPrefix, "_CodeSignature")
+                    || IsDirectChildEntry(entry.Name, appEntryPrefix, "SC_Info")
+                    || IsDirectChildEntry(entry.Name, appEntryPrefix, "Zachary@Cracks")))
             {
-                if (entry.FullName.StartsWith(appEntryPrefix, StringComparison.OrdinalIgnoreCase)
-                    && (IsDirectChildEntry(entry.FullName, appEntryPrefix, "_CodeSignature")
-                        || IsDirectChildEntry(entry.FullName, appEntryPrefix, "SC_Info")
-                        || IsDirectChildEntry(entry.FullName, appEntryPrefix, "Zachary@Cracks")))
-                    continue;
+                continue;
+            }
 
-                var newEntry = outZip.CreateEntry(entry.FullName, CompressionLevel.Optimal);
-                newEntry.ExternalAttributes = entry.ExternalAttributes;
-                newEntry.LastWriteTime = entry.LastWriteTime;
+            totalWeight += patchedBuffers.TryGetValue(entry.Name, out var patchedBuffer) ? patchedBuffer.Length * 4L : entry.CompressedSize;
+        }
 
-                if (entry.FullName.EndsWith('/'))
-                    continue;
+        if (totalWeight <= 0)
+        {
+            totalWeight = 1;
+        }
 
-                using (var entryStream = newEntry.Open())
-                using (var sourceStream = patchedFiles.TryGetValue(entry.FullName, out var filePath) && File.Exists(filePath)
-                    ? File.OpenRead(filePath)
-                    : entry.Open())
-                    sourceStream.CopyTo(entryStream);
+        var doneWeight = 0L;
+        var lastReported = -1d;
+
+        void ReportBytes(long bytes, int multiplier)
+        {
+            doneWeight += bytes * multiplier;
+            var frac = double.Min(1.0, (double)doneWeight / totalWeight);
+
+            if (frac - lastReported >= 0.005)
+            {
+                lastReported = frac;
+                PatchProgress.ReportProgress(frac);
             }
         }
 
-        if (Directory.Exists(decodedDir))
-            Directory.Delete(decodedDir, true);
+        var processed = 0;
+        foreach (var entry in rawEntries)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
 
-        Log.Warning("The patched IPA is not signed. Sign it with the keychain access groups <TEAMID>.com.microsoft.xal and " +
-            "<TEAMID>.com.microsoft.adalcache in its entitlements, or Xbox sign-in fails before it sends any request. See the README for details.");
+            if (options.RemoveDrm
+                && entry.Name.StartsWith(appEntryPrefix, StringComparison.OrdinalIgnoreCase)
+                && (IsDirectChildEntry(entry.Name, appEntryPrefix, "_CodeSignature")
+                    || IsDirectChildEntry(entry.Name, appEntryPrefix, "SC_Info")
+                    || IsDirectChildEntry(entry.Name, appEntryPrefix, "Zachary@Cracks")))
+            {
+                continue;
+            }
+
+            if (patchedBuffers.TryGetValue(entry.Name, out var buffer))
+            {
+                await writer.WriteBytesEntryAsync(entry.Name, buffer, store: false, compressLevel, alignStored: 1, externalAttributes: entry.ExternalAttributes, onBytesProcessed: bytes => ReportBytes(bytes, 4), cancellationToken: cancellationToken);
+            }
+            else
+            {
+                await writer.CopyRawEntryAsync(inIpaStream, entry, alignStored: 1, onBytesProcessed: bytes => ReportBytes(bytes, 1), cancellationToken: cancellationToken);
+            }
+
+            processed++;
+            if (OperatingSystem.IsBrowser() && processed % 200 is 0)
+            {
+                await Task.Delay(1, cancellationToken);
+            }
+        }
+
+        writer.Finish();
+        PatchProgress.ReportProgress(1.0);
+
+        Log.Warning("The patched IPA is not signed. Sign it with the keychain access groups <TEAMID>.com.microsoft.xal and " + "<TEAMID>.com.microsoft.adalcache in its entitlements, or Xbox sign-in fails before it sends any request. See the README for details.");
 
         Log.Information("Finished");
         return true;
     }
 
+    private static ZipArchiveEntry? FindEntry(ZipArchive zip, string fullName)
+        => zip.Entries.FirstOrDefault(e => string.Equals(e.FullName, fullName, StringComparison.OrdinalIgnoreCase));
+
+    private static Task YieldIfBrowserAsync(CancellationToken cancellationToken)
+        => OperatingSystem.IsBrowser() ? Task.Delay(1, cancellationToken) : Task.CompletedTask;
+
+    private static async Task<byte[]> ReadEntryBytesAsync(ZipArchiveEntry entry, Action<double>? onProgress, CancellationToken cancellationToken)
+    {
+        var total = entry.Length;
+        using var stream = new MemoryStream(total > 0 && total <= int.MaxValue ? (int)total : 0);
+        await using var entryStream = entry.Open();
+
+        var buffer = new byte[512 * 1024];
+        var readTotal = 0L;
+        var sinceYield = 0L;
+        int read;
+        while ((read = await entryStream.ReadAsync(buffer, cancellationToken)) > 0)
+        {
+            stream.Write(buffer, 0, read);
+            readTotal += read;
+            sinceYield += read;
+            if (total > 0)
+            {
+                onProgress?.Invoke(double.Min(1.0, (double)readTotal / total));
+            }
+
+            if (OperatingSystem.IsBrowser() && sinceYield >= 2 * 1024 * 1024)
+            {
+                sinceYield = 0;
+                await Task.Delay(1, cancellationToken);
+            }
+        }
+
+        onProgress?.Invoke(1.0);
+        return stream.ToArray();
+    }
+
     private static byte[] AsciiToFixedBytes(string input, int maxLen)
     {
-        byte[] bytes = Encoding.ASCII.GetBytes(input);
+        var bytes = Encoding.ASCII.GetBytes(input);
         if (bytes.Length > maxLen)
+        {
             Array.Resize(ref bytes, maxLen);
+        }
         else if (bytes.Length < maxLen)
+        {
             Array.Resize(ref bytes, maxLen);
+        }
+
         return bytes;
     }
 
@@ -310,78 +429,69 @@ public static class IpaProcessor
         0xC0, 0x03, 0x5F, 0xD6, 0x1F, 0x20, 0x03, 0xD5, 0x1F, 0x20, 0x03, 0xD5,
     ];
 
-    private static void PatchSkinPackKey(string exePath, string skinPackKey)
+    private static void PatchSkinPackKey(byte[] data, string skinPackKey)
     {
         if (!Patcher.IsValidSkinPackKey(skinPackKey))
         {
             throw new InvalidDataException($"Skin pack encryption key must be exactly {Patcher.SkinPackKeyLength} non-null ASCII characters.");
         }
 
-        byte[] data = File.ReadAllBytes(exePath);
-
-        byte[] actual = new byte[SkinPackKeyOriginalPrologue.Length];
+        var actual = new byte[SkinPackKeyOriginalPrologue.Length];
         Array.Copy(data, SkinPackKeyFunctionAddress, actual, 0, actual.Length);
         if (!actual.SequenceEqual(SkinPackKeyOriginalPrologue))
         {
             throw new InvalidDataException($"Unexpected bytes at skin pack key function 0x{SkinPackKeyFunctionAddress:X} (found {Convert.ToHexString(actual)}, expected {Convert.ToHexString(SkinPackKeyOriginalPrologue)}), the binary may be different from the supported version");
         }
 
-        byte[] keyBytes = Encoding.ASCII.GetBytes(skinPackKey);
+        var keyBytes = Encoding.ASCII.GetBytes(skinPackKey);
         Array.Copy(SkinPackKeyStub, 0, data, SkinPackKeyFunctionAddress, SkinPackKeyStub.Length);
         Array.Copy(keyBytes, 0, data, SkinPackKeyFunctionAddress + SkinPackKeyStub.Length, keyBytes.Length);
-
-        File.WriteAllBytes(exePath, data);
     }
 
-    private static void PatchSpeedLimit(string exePath)
+    private static void PatchSpeedLimit(byte[] data)
     {
-        byte[] data = File.ReadAllBytes(exePath);
-
-        byte[] actual = new byte[4];
+        var actual = new byte[4];
         Array.Copy(data, SpeedLimitGateAddress, actual, 0, 4);
         if (!actual.SequenceEqual(SpeedLimitGateOriginal))
         {
             throw new InvalidDataException($"Unexpected bytes at speed limit gate 0x{SpeedLimitGateAddress:X} (found {Convert.ToHexString(actual)}, expected {Convert.ToHexString(SpeedLimitGateOriginal)}), the binary may be different from the supported version");
         }
-        Array.Copy(SpeedLimitGatePatched, 0, data, SpeedLimitGateAddress, 4);
 
-        File.WriteAllBytes(exePath, data);
+        Array.Copy(SpeedLimitGatePatched, 0, data, SpeedLimitGateAddress, 4);
     }
 
-    private static void PatchForceInteractiveSignIn(string exePath)
+    private static void PatchForceInteractiveSignIn(byte[] data)
     {
-        byte[] data = File.ReadAllBytes(exePath);
-
-        byte[] actual = new byte[4];
+        var actual = new byte[4];
         Array.Copy(data, ForceInteractiveSignInAddress, actual, 0, 4);
         if (!actual.SequenceEqual(ForceInteractiveSignInOriginal))
         {
             throw new InvalidDataException($"Unexpected bytes at interactive sign-in dispatch site 0x{ForceInteractiveSignInAddress:X} (found {Convert.ToHexString(actual)}, expected {Convert.ToHexString(ForceInteractiveSignInOriginal)}), the binary may be different from the supported version");
         }
-        Array.Copy(ForceInteractiveSignInPatched, 0, data, ForceInteractiveSignInAddress, 4);
 
-        File.WriteAllBytes(exePath, data);
+        Array.Copy(ForceInteractiveSignInPatched, 0, data, ForceInteractiveSignInAddress, 4);
     }
 
     private const uint LcSymtab = 0x2;
 
     // iOS 27 refuses to dlopen a binary whose string table isn't 8-byte aligned, which breaks LiveContainer
-    private static void AlignSymbolStringTable(string exePath)
+    private static void AlignSymbolStringTable(byte[] data)
     {
-        byte[] data = File.ReadAllBytes(exePath);
+        var ncmds = BitConverter.ToInt32(data, 16);
+        var cmdOffset = 32;
 
-        int ncmds = BitConverter.ToInt32(data, 16);
-        int cmdOffset = 32;
-        for (int i = 0; i < ncmds; i++)
+        for (var i = 0; i < ncmds; i++)
         {
-            uint cmd = BitConverter.ToUInt32(data, cmdOffset);
+            var cmd = BitConverter.ToUInt32(data, cmdOffset);
             if (cmd == LcSymtab)
             {
-                int strOff = BitConverter.ToInt32(data, cmdOffset + 16);
-                int strSize = BitConverter.ToInt32(data, cmdOffset + 20);
-                int pad = -strOff & 7;
-                if (pad == 0)
+                var strOff = BitConverter.ToInt32(data, cmdOffset + 16);
+                var strSize = BitConverter.ToInt32(data, cmdOffset + 20);
+                var pad = -strOff & 7;
+                if (pad is 0)
+                {
                     return;
+                }
 
                 if (data.AsSpan(strOff + strSize, pad).ContainsAnyExcept((byte)0))
                 {
@@ -391,8 +501,6 @@ public static class IpaProcessor
                 Array.Copy(data, strOff, data, strOff + pad, strSize);
                 Array.Clear(data, strOff, pad);
                 BitConverter.TryWriteBytes(data.AsSpan(cmdOffset + 16), strOff + pad);
-
-                File.WriteAllBytes(exePath, data);
                 return;
             }
 
@@ -402,33 +510,30 @@ public static class IpaProcessor
         throw new InvalidDataException("LC_SYMTAB not found in the main executable");
     }
 
-    private static void PatchXalWebViewPresentation(string xalPath)
+    private static void PatchXalWebViewPresentation(byte[] data)
     {
-        byte[] data = File.ReadAllBytes(xalPath);
-
         foreach (var (site, original, patched) in XalWebViewDispatchSites)
         {
-            byte[] actual = new byte[4];
+            var actual = new byte[4];
             Array.Copy(data, site, actual, 0, 4);
+
             if (!actual.SequenceEqual(original))
             {
                 throw new InvalidDataException($"Unexpected bytes at Xal web view dispatch site 0x{site:X} (found {Convert.ToHexString(actual)}, expected {Convert.ToHexString(original)}), the binary may be different from the supported version");
             }
+
             Array.Copy(patched, 0, data, site, 4);
         }
-
-        File.WriteAllBytes(xalPath, data);
     }
 
-    private static void PatchXalAuth(string xalPath, string scheme, string hostname)
+    private static void PatchXalAuth(byte[] data, string scheme, string hostname)
     {
-        byte[] data = File.ReadAllBytes(xalPath);
-
-        for (int i = 0; i < XalAdrRedirects.Length; i++)
+        for (var i = 0; i < XalAdrRedirects.Length; i++)
         {
-            long site = XalAdrRedirects[i].Site;
-            byte[] actual = new byte[4];
+            var site = XalAdrRedirects[i].Site;
+            var actual = new byte[4];
             Array.Copy(data, site, actual, 0, 4);
+
             if (!actual.SequenceEqual(XalOriginalSites[i]))
             {
                 throw new InvalidDataException($"Unexpected bytes at Xal ADR site 0x{site:X}, the binary may be different from the supported version");
@@ -444,13 +549,14 @@ public static class IpaProcessor
             $"*.{hostname}",
         ];
 
-        for (int i = 0; i < slots.Length; i++)
+        for (var i = 0; i < slots.Length; i++)
         {
-            byte[] bytes = Encoding.ASCII.GetBytes(slots[i] + "\0");
+            var bytes = Encoding.ASCII.GetBytes(slots[i] + "\0");
             if (bytes.Length > 0x80)
             {
                 throw new InvalidDataException($"Xal redirect string is too long for slot 0x{0x1000 + i * 0x80:X}");
             }
+
             Array.Copy(bytes, 0, data, 0x1000 + i * 0x80, bytes.Length);
         }
 
@@ -459,33 +565,27 @@ public static class IpaProcessor
             Array.Copy(EncodeAdr(site, rd, slot), 0, data, site, 4);
         }
 
-        if (scheme == "http")
+        if (scheme is "http")
         {
             data[XalSchemeAddress + 4] = 0x3A; // 's' -> ':'
             data[XalSchemeAddress + 5] = 0x2F; // ':' -> '/'
             data[XalSchemeAddress + 7] = 0x00; // '/' -> NUL
         }
-
-        File.WriteAllBytes(xalPath, data);
     }
 
-    private static void PatchInfoPlistAts(string appDir, params ReadOnlySpan<string?> hostnames)
+    private static string PatchInfoPlistAtsText(string text, params ReadOnlySpan<string?> hostnames)
     {
-        string plistPath = Path.Combine(appDir, "Info.plist");
-        if (!File.Exists(plistPath))
-            return;
-
-        string text = File.ReadAllText(plistPath);
-
         var hosts = new List<string>();
         foreach (var hostname in hostnames)
         {
             if (!string.IsNullOrWhiteSpace(hostname) && !hosts.Contains(hostname))
+            {
                 hosts.Add(hostname);
+            }
         }
 
-        string hostEntries = string.Join("", hosts.Select(h =>
-            $"            <key>{EscapeXml(StripPort(h))}</key>\n" +
+        var hostEntries = string.Join("", hosts.Select(host =>
+            $"            <key>{EscapeXml(StripPort(host))}</key>\n" +
             "            <dict>\n" +
             "                <key>NSExceptionAllowsInsecureHTTPLoads</key>\n" +
             "                <true/>\n" +
@@ -493,7 +593,7 @@ public static class IpaProcessor
             "                <true/>\n" +
             "            </dict>\n"));
 
-        string boolKeys =
+        var boolKeys =
             "        <key>NSAllowsArbitraryLoads</key>\n" +
             "        <true/>\n" +
             "        <key>NSAllowsLocalNetworking</key>\n" +
@@ -506,28 +606,33 @@ public static class IpaProcessor
 
         if (atsKeyIdx >= 0)
         {
-            int open = text.IndexOf("<dict>", atsKeyIdx, StringComparison.Ordinal);
-            int close = FindDictClose(text, open);
+            var open = text.IndexOf("<dict>", atsKeyIdx, StringComparison.Ordinal);
+            var close = FindDictClose(text, open);
             if (open < 0 || close < 0)
-                return;
+            {
+                return text;
+            }
 
             text = text.Insert(open + "<dict>".Length, "\n" + boolKeys);
 
-            int newOpen = text.IndexOf("<dict>", text.IndexOf(atsKey, StringComparison.Ordinal), StringComparison.Ordinal);
-            int newClose = FindDictClose(text, newOpen);
-            int exKeyIdx = text.IndexOf("<key>NSExceptionDomains</key>", newOpen, StringComparison.Ordinal);
+            var newOpen = text.IndexOf("<dict>", text.IndexOf(atsKey, StringComparison.Ordinal), StringComparison.Ordinal);
+            var newClose = FindDictClose(text, newOpen);
+            var exKeyIdx = text.IndexOf("<key>NSExceptionDomains</key>", newOpen, StringComparison.Ordinal);
 
             if (exKeyIdx >= 0 && exKeyIdx < newClose)
             {
-                int exOpen = text.IndexOf("<dict>", exKeyIdx, StringComparison.Ordinal);
-                int exClose = FindDictClose(text, exOpen);
+                var exOpen = text.IndexOf("<dict>", exKeyIdx, StringComparison.Ordinal);
+                var exClose = FindDictClose(text, exOpen);
                 if (exOpen < 0 || exClose < 0)
-                    return;
+                {
+                    return text;
+                }
+
                 text = text.Insert(exClose, hostEntries);
             }
             else
             {
-                string exBlock =
+                var exBlock =
                     "        <key>NSExceptionDomains</key>\n" +
                     "        <dict>\n" + hostEntries +
                     "        </dict>\n";
@@ -536,37 +641,38 @@ public static class IpaProcessor
         }
         else
         {
-            string atsBlock =
+            var atsBlock =
                 "    <key>NSAppTransportSecurity</key>\n" +
                 "    <dict>\n" + boolKeys +
                 "        <key>NSExceptionDomains</key>\n" +
                 "        <dict>\n" + hostEntries +
                 "        </dict>\n" +
                 "    </dict>\n";
-            int plistClose = text.IndexOf("</plist>", StringComparison.Ordinal);
+            var plistClose = text.IndexOf("</plist>", StringComparison.Ordinal);
             if (plistClose < 0)
-                return;
+            {
+                return text;
+            }
+
             text = text.Insert(plistClose, atsBlock);
         }
 
-        WritePlist(plistPath, text);
+        return text;
     }
 
     private static string EscapeXml(string value)
-    {
-        return value.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
-    }
+        => value.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
 
     private static string StripPort(string host)
     {
-        int colon = host.IndexOf(':');
+        var colon = host.IndexOf(':');
         return colon > 0 ? host.Substring(0, colon) : host;
     }
 
     private static int FindDictClose(string text, int openIndex)
     {
-        int depth = 0;
-        int i = openIndex;
+        var depth = 0;
+        var i = openIndex;
         while (i < text.Length)
         {
             if (text.IndexOf("<dict>", i, StringComparison.Ordinal) == i)
@@ -583,21 +689,24 @@ public static class IpaProcessor
                 i += "</dict>".Length;
                 continue;
             }
+
             i++;
         }
+
         return -1;
     }
 
     private static byte[] EncodeAdr(long pc, int rd, long target)
     {
-        long imm = target - pc;
+        var imm = target - pc;
         if (imm < -0x100000 || imm > 0xFFFFF)
         {
             throw new InvalidDataException($"ADR out of range: 0x{pc:X} -> 0x{target:X}");
         }
-        long immlo = imm & 3;
-        long immhi = (imm >> 2) & 0x7FFFF;
-        uint insn = (uint)(((immhi << 5) | 0x10000000) | (immlo << 29) | (uint)rd);
+
+        var immlo = imm & 3;
+        var immhi = (imm >> 2) & 0x7FFFF;
+        var insn = (uint)(((immhi << 5) | 0x10000000) | (immlo << 29) | (uint)rd);
         return BitConverter.GetBytes(insn);
     }
 
@@ -638,14 +747,10 @@ public static class IpaProcessor
         new() { Group = "playfab", Adrp = 0x259E628, Add = 0x259E62C, Rd = 1, OriginalVm = 0x10418472F, Tail = "" },
     ];
 
-    private static void PatchServiceEndpoints(string exePath, string scheme, string hostname, bool xboxlive, bool xboxab, bool playfab,
-        string? xboxliveScheme = null, string? xboxliveHostname = null,
-        string? xboxabScheme = null, string? xboxabHostname = null,
-        string? playfabScheme = null, string? playfabHostname = null)
+    private static void PatchServiceEndpoints(byte[] data, string scheme, string hostname, bool xboxlive, bool xboxab, bool playfab, string? xboxliveScheme = null, string? xboxliveHostname = null, string? xboxabScheme = null, string? xboxabHostname = null, string? playfabScheme = null, string? playfabHostname = null)
     {
-        byte[] data = File.ReadAllBytes(exePath);
-
         var enabled = new List<EndpointSite>();
+
         foreach (var site in EndpointSites)
         {
             bool include = site.Group switch
@@ -655,21 +760,29 @@ public static class IpaProcessor
                 "playfab" => playfab,
                 _ => false,
             };
-            if (!include) continue;
 
-            uint adrp = BitConverter.ToUInt32(data, (int)site.Adrp);
-            uint add = BitConverter.ToUInt32(data, (int)site.Add);
-            long pc = site.Adrp + 0x100000000L;
-            long pcPage = pc & ~0xFFFL;
+            if (!include)
+            {
+                continue;
+            }
+
+            var adrp = BitConverter.ToUInt32(data, (int)site.Adrp);
+            var add = BitConverter.ToUInt32(data, (int)site.Add);
+            var pc = site.Adrp + 0x100000000L;
+            var pcPage = pc & ~0xFFFL;
             long immlo = (adrp >> 29) & 3;
             long immhi = (adrp >> 5) & 0x7FFFF;
             long imm = (immhi << 2) | immlo;
-            if ((imm & 0x100000) != 0) imm -= 0x200000;
-            long targetPage = pcPage + (imm << 12);
-            int rd = (int)(adrp & 0x1F);
-            int rn = (int)((add >> 5) & 0x1F);
+            if ((imm & 0x100000) != 0)
+            {
+                imm -= 0x200000;
+            }
+
+            var targetPage = pcPage + (imm << 12);
+            var rd = (int)(adrp & 0x1F);
+            var rn = (int)((add >> 5) & 0x1F);
             long imm12 = (add >> 10) & 0xFFF;
-            bool valid = (adrp & 0x9F000000) == 0x90000000
+            var valid = (adrp & 0x9F000000) == 0x90000000
                 && (add & 0xFF800000) == 0x91000000
                 && rd == site.Rd && rn == site.Rd
                 && (targetPage + imm12) == site.OriginalVm;
@@ -681,18 +794,18 @@ public static class IpaProcessor
             enabled.Add(site);
         }
 
-        long cursor = MainSlotAreaOffset;
+        var cursor = MainSlotAreaOffset;
         var slotVm = new Dictionary<long, long>();
         foreach (var site in enabled)
         {
-            string siteScheme = site.Group switch
+            var siteScheme = site.Group switch
             {
                 "xboxlive" => xboxliveScheme ?? scheme,
                 "xboxab" => xboxabScheme ?? scheme,
                 "playfab" => playfabScheme ?? scheme,
                 _ => scheme,
             };
-            string siteHostname = site.Group switch
+            var siteHostname = site.Group switch
             {
                 "xboxlive" => xboxliveHostname ?? hostname,
                 "xboxab" => xboxabHostname ?? hostname,
@@ -700,11 +813,12 @@ public static class IpaProcessor
                 _ => hostname,
             };
 
-            byte[] bytes = Encoding.ASCII.GetBytes($"{siteScheme}://{siteHostname}/{site.Tail}\0");
+            var bytes = Encoding.ASCII.GetBytes($"{siteScheme}://{siteHostname}/{site.Tail}\0");
             if (bytes.Length > MainSlotAreaOffset + MainSlotAreaSize - cursor)
             {
                 throw new InvalidDataException("Service endpoint redirect strings are too long for the available free space");
             }
+
             Array.Copy(bytes, 0, data, cursor, bytes.Length);
             slotVm[site.Adrp] = cursor + 0x100000000L;
             cursor += bytes.Length;
@@ -712,25 +826,24 @@ public static class IpaProcessor
 
         foreach (var site in enabled)
         {
-            long targetVm = slotVm[site.Adrp];
+            var targetVm = slotVm[site.Adrp];
             Array.Copy(EncodeAdrp(site.Adrp + 0x100000000L, site.Rd, targetVm & ~0xFFFL), 0, data, site.Adrp, 4);
             Array.Copy(EncodeAddImm(site.Rd, site.Rd, targetVm & 0xFFF), 0, data, site.Add, 4);
         }
-
-        File.WriteAllBytes(exePath, data);
     }
 
     private static byte[] EncodeAdrp(long pcVm, int rd, long targetPage)
     {
-        long pcPage = pcVm & ~0xFFFL;
-        long delta = (targetPage - pcPage) >> 12;
+        var pcPage = pcVm & ~0xFFFL;
+        var delta = (targetPage - pcPage) >> 12;
         if (delta < -0x80000 || delta > 0x7FFFF)
         {
             throw new InvalidDataException($"ADRP out of range: 0x{pcVm:X} -> 0x{targetPage:X}");
         }
-        long immlo = delta & 3;
-        long immhi = (delta >> 2) & 0x7FFFF;
-        uint insn = 0x90000000u | ((uint)immhi << 5) | ((uint)immlo << 29) | (uint)rd;
+
+        var immlo = delta & 3;
+        var immhi = (delta >> 2) & 0x7FFFF;
+        var insn = 0x90000000u | ((uint)immhi << 5) | ((uint)immlo << 29) | (uint)rd;
         return BitConverter.GetBytes(insn);
     }
 
@@ -740,13 +853,8 @@ public static class IpaProcessor
         return BitConverter.GetBytes(insn);
     }
 
-    private static void PatchAppName(string appDir, string newName)
+    private static string PatchAppNameText(string text, string newName)
     {
-        string plistPath = Path.Combine(appDir, "Info.plist");
-        if (!File.Exists(plistPath))
-            return;
-
-        string text = File.ReadAllText(plistPath);
         string escaped = newName.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
 
         foreach (var keyName in new[] { "CFBundleDisplayName", "CFBundleName" })
@@ -766,17 +874,11 @@ public static class IpaProcessor
             }
         }
 
-        WritePlist(plistPath, text);
+        return text;
     }
 
-    private static void WritePlist(string plistPath, string text)
+    private static void GlobalReplaceBytes(byte[] data, byte[] search, byte[] replace)
     {
-        File.WriteAllText(plistPath, text, new UTF8Encoding(false));
-    }
-
-    private static void GlobalReplaceBytes(string filePath, byte[] search, byte[] replace)
-    {
-        byte[] data = File.ReadAllBytes(filePath);
         for (int i = 0; i <= data.Length - search.Length; i++)
         {
             bool found = true;
@@ -793,25 +895,6 @@ public static class IpaProcessor
                 Array.Copy(replace, 0, data, i, replace.Length);
                 i += replace.Length - 1;
             }
-        }
-        File.WriteAllBytes(filePath, data);
-    }
-
-    private static void PatchAtOffset(string filePath, long offset, byte[] data)
-    {
-        using (var fs = File.Open(filePath, FileMode.Open, FileAccess.ReadWrite))
-        {
-            fs.Seek(offset, SeekOrigin.Begin);
-            fs.Write(data, 0, data.Length);
-        }
-    }
-
-    private static void RemoveDrm(string appDir)
-    {
-        foreach (var dir in Directory.GetDirectories(appDir, "_CodeSignature", SearchOption.TopDirectoryOnly)
-            .Concat(Directory.GetDirectories(appDir, "SC_Info", SearchOption.TopDirectoryOnly)))
-        {
-            Directory.Delete(dir, true);
         }
     }
 

@@ -25,6 +25,74 @@ public sealed partial class Patcher
         _filesLocation = filesLocation;
     }
 
+    public static HashSet<string> GetRequiredTargetFiles(IEnumerable<string> patchesNames, Dictionary<string, string> variables, string patchesLocation = "Patches")
+    {
+        var context = new PatchContext([], variables);
+        var files = new HashSet<string>(StringComparer.Ordinal);
+
+        void Collect(IEnumerable<string> names)
+        {
+            foreach (var name in names)
+            {
+                if (context.AppliedPatches.ContainsKey(name))
+                {
+                    continue;
+                }
+
+                var infoPath = Path.Combine(patchesLocation, $"{name}.patch.info");
+                var info = PatchInfo.Load(infoPath, name);
+
+                foreach (var prerequisite in info.Prerequisites)
+                {
+                    if (!prerequisite.Check(context, out var prerequisites))
+                    {
+                        Collect(prerequisites);
+                    }
+                }
+
+                context.AppliedPatches[name] = info;
+
+                if (name is ExtendLibgenoa.Name)
+                {
+                    files.Add("lib/arm64-v8a/libgenoa.so");
+                    continue;
+                }
+
+                foreach (var binaryVariables in info.BinaryVariables)
+                {
+                    if (!string.IsNullOrEmpty(binaryVariables.File))
+                    {
+                        files.Add(binaryVariables.File.Replace('\\', '/'));
+                    }
+                }
+
+                var patchContent = PatchResourceLoader.TryGetPatchContent(patchesLocation, name);
+                if (patchContent is null)
+                {
+                    continue;
+                }
+
+                foreach (var fileDiff in Parse(patchContent))
+                {
+                    var relative = fileDiff.From.Replace('\\', '/');
+                    if (fileDiff.IsHex())
+                    {
+                        var dot = relative.LastIndexOf('.');
+                        if (dot > 0)
+                        {
+                            relative = relative[..dot];
+                        }
+                    }
+
+                    files.Add(relative);
+                }
+            }
+        }
+
+        Collect(patchesNames);
+        return files;
+    }
+
     private FileStream GetBinaryStream(string fullPath)
     {
         if (!binaryStreams.TryGetValue(fullPath, out var stream))
