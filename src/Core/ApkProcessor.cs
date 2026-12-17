@@ -86,15 +86,24 @@ public static class ApkProcessor
         }
 
         PatchProgress.BeginStep("Applying patches");
+        if (OperatingSystem.IsBrowser())
+        {
+            await Task.Delay(1);
+        }
 
         // does not get properly extended if not done before the hexdump and will most likely be done anyway, TODO: remove once the TODO in Patcher.PatchFile is fixed
         Log.Information($"Applying patch '{ExtendLibgenoa.Name}'");
         ExtendLibgenoa.Extent(decodedDir);
         patches.Remove(ExtendLibgenoa.Name);
         Log.Debug("Done");
+        PatchProgress.ReportProgress(0.05);
+        if (OperatingSystem.IsBrowser())
+        {
+            await Task.Delay(1);
+        }
 
         Patcher patcher = new Patcher("Patches", decodedDir.FullName);
-        patcher.Patch(patches, variables, patches.Contains(ExtendLibgenoa.Name) ? new()
+        await patcher.PatchAsync(patches, variables, patches.Contains(ExtendLibgenoa.Name) ? new()
         {
             [ExtendLibgenoa.Name] = PatchInfo.Default
         } : new());

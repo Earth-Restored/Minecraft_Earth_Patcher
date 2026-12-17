@@ -105,12 +105,15 @@ public sealed partial class Patcher
     }
 
     public void Patch(IEnumerable<string> patchesNames, Dictionary<string, string> variables, Dictionary<string, PatchInfo>? appliedPatches = null)
+        => PatchAsync(patchesNames, variables, appliedPatches).GetAwaiter().GetResult();
+
+    public async Task PatchAsync(IEnumerable<string> patchesNames, Dictionary<string, string> variables, Dictionary<string, PatchInfo>? appliedPatches = null, CancellationToken cancellationToken = default)
     {
         var context = new PatchContext(appliedPatches ?? [], variables);
 
         try
         {
-            PatchAll(patchesNames, context);
+            await PatchAllAsync(patchesNames, context, reportProgress: true, cancellationToken);
 
             var patchedVariables = false;
 
@@ -164,11 +167,18 @@ public sealed partial class Patcher
                     }
                     stream.Write(valueBytes, 0, valueBytes.Length);
                 }
+
+                if (OperatingSystem.IsBrowser())
+                {
+                    await Task.Delay(1, cancellationToken);
+                }
             }
             if (patchedVariables)
             {
                 Log.Debug("Done");
             }
+
+            PatchProgress.ReportProgress(1.0);
         }
         finally
         {
@@ -187,28 +197,41 @@ public sealed partial class Patcher
         }
     }
 
-    private void PatchAll(IEnumerable<string> patchNames, PatchContext context)
+    private async Task PatchAllAsync(IEnumerable<string> patchNames, PatchContext context, bool reportProgress, CancellationToken cancellationToken)
     {
         var patches = LoadPatches(patchNames);
+        var total = int.Max(1, patches.Count);
+        var index = 0;
 
         foreach (var (name, info) in patches)
         {
-            if (context.AppliedPatches.ContainsKey(name))
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (!context.AppliedPatches.ContainsKey(name))
             {
-                continue;
+                await PatchOneAsync(name, info, context, cancellationToken);
             }
 
-            Patch(name, info, context);
+            index++;
+            if (reportProgress)
+            {
+                PatchProgress.ReportProgress(0.05 + 0.90 * ((double)index / total));
+            }
+
+            if (OperatingSystem.IsBrowser())
+            {
+                await Task.Delay(1, cancellationToken);
+            }
         }
     }
 
-    private void Patch(string patchName, PatchInfo info, PatchContext context)
+    private async Task PatchOneAsync(string patchName, PatchInfo info, PatchContext context, CancellationToken cancellationToken)
     {
         foreach (var pre in info.Prerequisites)
         {
             if (!pre.Check(context, out var patches))
             {
-                PatchAll(patches, context); // TODO: this could cause infinite loop, add depth (limit)? or check for it in Patch?
+                await PatchAllAsync(patches, context, reportProgress: false, cancellationToken); // TODO: this could cause infinite loop, add depth (limit)? or check for it in Patch?
             }
         }
 
@@ -513,11 +536,24 @@ public sealed partial class Patcher
         }
 
         var matchIndex = FindSequenceIndex(lines, targetStart, beforeLines);
-        var alreadyAppliedIndex = afterLines.Count > 0
-            ? FindSequenceIndex(lines, targetStart, afterLines)
-            : -1;
+        var alreadyAppliedIndex = -1;
+        if (afterLines.Count > 0)
+        {
+            if (matchIndex is -1)
+            {
+                alreadyAppliedIndex = FindSequenceIndex(lines, targetStart, afterLines);
+            }
+            else
+            {
+                var matchDist = int.Abs(matchIndex - targetStart);
+                if (matchDist > 0)
+                {
+                    alreadyAppliedIndex = FindSequenceIndex(lines, targetStart, afterLines, maxSearchOffset: matchDist - 1);
+                }
+            }
+        }
 
-        if (alreadyAppliedIndex != -1 && (matchIndex is -1 || int.Abs(alreadyAppliedIndex - targetStart) < int.Abs(matchIndex - targetStart)))
+        if (alreadyAppliedIndex != -1)
         {
             Log.Debug("Chunk at line {StartLine} in '{FilePath}' is already applied, skipping.", originalStart, filePath);
             return;
@@ -576,7 +612,7 @@ public sealed partial class Patcher
         }
     }
 
-    private static int FindSequenceIndex(List<string> lines, int targetStart, List<string> pattern)
+    private static int FindSequenceIndex(List<string> lines, int targetStart, List<string> pattern, int? maxSearchOffset = null)
     {
         if (pattern.Count is 0 || lines.Count < pattern.Count)
         {
@@ -587,6 +623,11 @@ public sealed partial class Patcher
         var clampedStart = int.Clamp(targetStart, 0, maxIndex);
 
         var maxOffset = int.Max(clampedStart, maxIndex - clampedStart);
+        if (maxSearchOffset.HasValue)
+        {
+            maxOffset = int.Min(maxOffset, maxSearchOffset.Value);
+        }
+
         for (var offset = 0; offset <= maxOffset; offset++)
         {
             var forward = clampedStart + offset;
