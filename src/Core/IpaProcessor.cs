@@ -48,7 +48,8 @@ public static class IpaProcessor
         var locatorProtocol = options.LocatorProtocol is 0 ? "http://" : "https://";
         var locatorBaseUrl = $"{locatorProtocol}{options.LocatorHostname}";
 
-        PatchProgress.BeginStep("Reading IPA");
+        PatchProgress.BeginStep("Extracting IPA binaries");
+        await YieldIfBrowserAsync(cancellationToken);
 
         using var inZip = new ZipArchive(inIpaStream, ZipArchiveMode.Read, leaveOpen: true);
 
@@ -84,7 +85,7 @@ public static class IpaProcessor
             return false;
         }
 
-        var exeData = ReadEntryBytes(exeEntry);
+        var exeData = await ReadEntryBytesAsync(exeEntry, progress => PatchProgress.ReportProgress(progress * 0.90), cancellationToken);
 
         var xalEntry = FindEntry(inZip, xalEntryName);
         byte[]? xalData = null;
@@ -96,15 +97,17 @@ public static class IpaProcessor
                 return false;
             }
 
-            xalData = ReadEntryBytes(xalEntry);
+            xalData = await ReadEntryBytesAsync(xalEntry, progress => PatchProgress.ReportProgress(0.90 + progress * 0.08), cancellationToken);
         }
 
         var plistEntry = FindEntry(inZip, plistEntryName);
-        var plistText = plistEntry is not null ? Encoding.UTF8.GetString(ReadEntryBytes(plistEntry)) : null;
+        var plistText = plistEntry is not null ? Encoding.UTF8.GetString(await ReadEntryBytesAsync(plistEntry, null, cancellationToken)) : null;
+        PatchProgress.ReportProgress(1.0);
 
         Log.Debug("Done");
 
         PatchProgress.BeginStep("Applying patches");
+        await YieldIfBrowserAsync(cancellationToken);
 
         if (options.ChangeLocatorAddress)
         {
@@ -113,6 +116,8 @@ public static class IpaProcessor
             var replaceBytes = AsciiToFixedBytes(locatorBaseUrl, 27);
             GlobalReplaceBytes(exeData, searchBytes, replaceBytes);
             Log.Debug("Done");
+            PatchProgress.ReportProgress(0.15);
+            await YieldIfBrowserAsync(cancellationToken);
         }
 
         if (options.DisableSunsetTimeCheck)
@@ -128,11 +133,15 @@ public static class IpaProcessor
             Log.Information("Disabling moving-too-fast speed limit");
             PatchSpeedLimit(exeData);
             Log.Debug("Done");
+            PatchProgress.ReportProgress(0.30);
+            await YieldIfBrowserAsync(cancellationToken);
         }
 
         Log.Information("Aligning symbol string table");
         AlignSymbolStringTable(exeData);
         Log.Debug("Done");
+        PatchProgress.ReportProgress(0.45);
+        await YieldIfBrowserAsync(cancellationToken);
 
         if (options.ChangeAppName && !string.IsNullOrWhiteSpace(options.AppName) && plistText is not null)
         {
@@ -191,6 +200,8 @@ public static class IpaProcessor
                 options.PlayfabApiProtocol.HasValue ? (options.PlayfabApiProtocol.Value is 0 ? "http" : "https") : null,
                 options.PlayfabApiHostname);
             Log.Debug("Done");
+            PatchProgress.ReportProgress(0.75);
+            await YieldIfBrowserAsync(cancellationToken);
         }
 
         if (options.ChangeSkinPackKey)
@@ -198,6 +209,8 @@ public static class IpaProcessor
             Log.Information("Patching skin pack encryption key");
             PatchSkinPackKey(exeData, options.SkinPackKey);
             Log.Debug("Done");
+            PatchProgress.ReportProgress(0.90);
+            await YieldIfBrowserAsync(cancellationToken);
         }
 
         if (options.ForceInteractiveSignIn)
@@ -207,7 +220,9 @@ public static class IpaProcessor
             Log.Debug("Done");
         }
 
+        PatchProgress.ReportProgress(1.0);
         PatchProgress.BeginStep("Building IPA");
+        await YieldIfBrowserAsync(cancellationToken);
 
         var patchedBuffers = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
         {
@@ -308,11 +323,37 @@ public static class IpaProcessor
     private static ZipArchiveEntry? FindEntry(ZipArchive zip, string fullName)
         => zip.Entries.FirstOrDefault(e => string.Equals(e.FullName, fullName, StringComparison.OrdinalIgnoreCase));
 
-    private static byte[] ReadEntryBytes(ZipArchiveEntry entry)
+    private static Task YieldIfBrowserAsync(CancellationToken cancellationToken)
+        => OperatingSystem.IsBrowser() ? Task.Delay(1, cancellationToken) : Task.CompletedTask;
+
+    private static async Task<byte[]> ReadEntryBytesAsync(ZipArchiveEntry entry, Action<double>? onProgress, CancellationToken cancellationToken)
     {
-        using var stream = new MemoryStream(entry.Length > 0 && entry.Length <= int.MaxValue ? (int)entry.Length : 0);
-        using var entryStream = entry.Open();
-        entryStream.CopyTo(stream);
+        var total = entry.Length;
+        using var stream = new MemoryStream(total > 0 && total <= int.MaxValue ? (int)total : 0);
+        await using var entryStream = entry.Open();
+
+        var buffer = new byte[512 * 1024];
+        var readTotal = 0L;
+        var sinceYield = 0L;
+        int read;
+        while ((read = await entryStream.ReadAsync(buffer, cancellationToken)) > 0)
+        {
+            stream.Write(buffer, 0, read);
+            readTotal += read;
+            sinceYield += read;
+            if (total > 0)
+            {
+                onProgress?.Invoke(double.Min(1.0, (double)readTotal / total));
+            }
+
+            if (OperatingSystem.IsBrowser() && sinceYield >= 2 * 1024 * 1024)
+            {
+                sinceYield = 0;
+                await Task.Delay(1, cancellationToken);
+            }
+        }
+
+        onProgress?.Invoke(1.0);
         return stream.ToArray();
     }
 

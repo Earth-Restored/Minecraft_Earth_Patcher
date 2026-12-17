@@ -139,13 +139,14 @@ public static class RawZipRebuilder
         public async Task WriteBytesEntryAsync(string name, byte[] data, bool store, CompressionLevel level, int alignStored = 4, uint externalAttributes = 0, Action<long>? onBytesProcessed = null, CancellationToken cancellationToken = default)
         {
             var nameBytes = Encoding.UTF8.GetBytes(name);
-            var crc = ComputeCrc32(data);
+            var crc = 0xFFFFFFFFu;
             ushort method;
             byte[] payload;
 
             if (store)
             {
                 method = 0;
+                crc = ComputeCrc32(data);
                 payload = data;
                 onBytesProcessed?.Invoke(data.Length);
             }
@@ -161,6 +162,7 @@ public static class RawZipRebuilder
                     while (offset < data.Length)
                     {
                         var length = int.Min(chunk, data.Length - offset);
+                        crc = UpdateCrc32(crc, data.AsSpan(offset, length));
                         await deflateStream.WriteAsync(data.AsMemory(offset, length), cancellationToken);
                         offset += length;
                         sinceYield += length;
@@ -173,6 +175,7 @@ public static class RawZipRebuilder
                     }
                 }
 
+                crc ^= 0xFFFFFFFFu;
                 payload = stream.ToArray();
             }
 
