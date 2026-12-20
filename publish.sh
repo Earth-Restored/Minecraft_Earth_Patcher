@@ -105,11 +105,6 @@ if [[ "$SKIP_ANDROID" == false ]]; then
             --configuration "$CONFIG" \
             -r "$abi"
 
-        ABI_SHORT="arm64"
-        if [[ "$abi" == "android-x64" ]]; then
-            ABI_SHORT="x64"
-        fi
-
         ANDROID_OUT_DIR="$SCRIPT_DIR/src/UI.Android/bin/$CONFIG/net11.0-android/$abi"
         APK_PATH=$(find "$ANDROID_OUT_DIR/publish" -maxdepth 1 -name "*-Signed.apk" 2>/dev/null | head -n 1 || true)
         if [[ -z "$APK_PATH" ]]; then
@@ -123,7 +118,7 @@ if [[ "$SKIP_ANDROID" == false ]]; then
         fi
 
         if [[ -n "$APK_PATH" && -f "$APK_PATH" ]]; then
-            TARGET_APK="$OUT_DIR/MCEPatcher-$ABI_SHORT-$VERSION.apk"
+            TARGET_APK="$OUT_DIR/MCEPatcher-$abi-$VERSION.apk"
             cp -f "$APK_PATH" "$TARGET_APK"
             echo -e "\033[32mSuccess: $TARGET_APK\033[0m\n"
         else

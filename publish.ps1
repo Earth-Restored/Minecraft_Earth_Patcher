@@ -139,7 +139,6 @@ if (-not $skipAndroid) {
                 continue
             }
 
-            $abiShort = if ($abi -eq 'android-arm64') { 'arm64' } elseif ($abi -eq 'android-x64') { 'x64' } else { $abi }
             $androidOutDir = Join-Path $scriptRoot "src/UI.Android/bin/$config/net11.0-android/$abi"
             $apkSearchPatterns = @(
                 (Join-Path $androidOutDir "publish/*-Signed.apk"),
@@ -155,7 +154,7 @@ if (-not $skipAndroid) {
             }
 
             if ($builtApk) {
-                $targetApkName = "MCEPatcher-$abiShort-$version.apk"
+                $targetApkName = "MCEPatcher-$abi-$version.apk"
                 $targetApkPath = Join-Path $outDir $targetApkName
                 Copy-Item $builtApk.FullName -Destination $targetApkPath -Force
                 Write-Host "Success: $targetApkPath`n" -ForegroundColor Green

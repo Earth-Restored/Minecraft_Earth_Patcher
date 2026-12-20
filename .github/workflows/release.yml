@@ -241,6 +241,8 @@ jobs:
         shell: bash
         env:
           PACKAGE_VERSION: ${{ needs.prepare.outputs.package_version }}
+          RELEASE_SEMVER: ${{ needs.prepare.outputs.semver }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
           ANDROID_VERSION_CODE: ${{ needs.prepare.outputs.android_version_code }}
           ANDROID_DISPLAY_VERSION: ${{ needs.prepare.outputs.android_display_version }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -267,13 +269,12 @@ jobs:
             )
           fi
 
-          for PAIR in "android-arm64:arm64" "android-x64:x64"; do
-            RID="${PAIR%%:*}"
-            LABEL="${PAIR##*:}"
-
+          for RID in android-arm64 android-x64; do
             dotnet publish src/UI.Android/MCEPatcher.UI.Android.csproj \
               -c Release \
               -r "$RID" \
+              -p:Version="$RELEASE_SEMVER" \
+              -p:InformationalVersion="$RELEASE_TAG" \
               -p:ApplicationVersion="$ANDROID_VERSION_CODE" \
               -p:ApplicationDisplayVersion="$ANDROID_DISPLAY_VERSION" \
               -p:EmbedAssembliesIntoApk=true \
@@ -293,7 +294,7 @@ jobs:
               exit 1
             fi
 
-            cp -f "$APK_PATH" "android-dist/MCEPatcher-${LABEL}-${PACKAGE_VERSION}.apk"
+            cp -f "$APK_PATH" "android-dist/MCEPatcher-${RID}-${PACKAGE_VERSION}.apk"
           done
 
           rm -f release.keystore
