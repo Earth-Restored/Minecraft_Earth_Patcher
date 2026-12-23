@@ -103,10 +103,10 @@ public static class ApkProcessor
         }
 
         Patcher patcher = new Patcher("Patches", decodedDir.FullName);
-        await patcher.PatchAsync(patches, variables, patches.Contains(ExtendLibgenoa.Name) ? new()
+        await patcher.PatchAsync(patches, variables, new()
         {
             [ExtendLibgenoa.Name] = PatchInfo.Default
-        } : new());
+        });
 
         if (!string.IsNullOrEmpty(options.ResourcePack))
         {

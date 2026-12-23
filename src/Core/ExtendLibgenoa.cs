@@ -24,7 +24,7 @@ public static class ExtendLibgenoa
             return;
         }
 
-        using var fs = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        using var fs = OpenReadWriteWithRetry(path);
 
         if (IsExtended(fs))
         {
@@ -104,5 +104,30 @@ public static class ExtendLibgenoa
         fs.Seek(ExtendedHeaderOffset, SeekOrigin.Begin);
         fs.Write(HeaderPatch, 0, HeaderPatch.Length);
         fs.Flush();
+    }
+
+    internal static FileStream OpenReadWriteWithRetry(string path, int maxRetries = 10)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException exception) when (attempt < maxRetries && IsSharingViolation(exception))
+            {
+                var delayMs = 100 * (attempt + 1);
+                Log.Debug($"File '{path}' is locked ({exception.Message}); retrying in {delayMs}ms ({attempt + 1}/{maxRetries})...");
+                Thread.Sleep(delayMs);
+            }
+        }
+    }
+
+    private static bool IsSharingViolation(IOException exception)
+    {
+        // ERROR_SHARING_VIOLATION (0x20) or ERROR_LOCK_VIOLATION (0x21)
+        const int ErrorSharingViolation = unchecked((int)0x80070020);
+        const int ErrorLockViolation = unchecked((int)0x80070021);
+        return exception.HResult is ErrorSharingViolation or ErrorLockViolation;
     }
 }

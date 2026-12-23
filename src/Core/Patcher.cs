@@ -17,7 +17,8 @@ public sealed partial class Patcher
     private string _patchesLoation;
     private string _filesLocation;
 
-    private readonly Dictionary<string, FileStream> binaryStreams = [];
+    private readonly Dictionary<string, FileStream> binaryStreams = new(
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
     public Patcher(string patchesLoation, string filesLocation = "")
     {
@@ -95,10 +96,11 @@ public sealed partial class Patcher
 
     private FileStream GetBinaryStream(string fullPath)
     {
-        if (!binaryStreams.TryGetValue(fullPath, out var stream))
+        var normalizedPath = Path.GetFullPath(fullPath);
+        if (!binaryStreams.TryGetValue(normalizedPath, out var stream))
         {
-            stream = new FileStream(fullPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-            binaryStreams.Add(fullPath, stream);
+            stream = ExtendLibgenoa.OpenReadWriteWithRetry(normalizedPath);
+            binaryStreams.Add(normalizedPath, stream);
         }
 
         return stream;
