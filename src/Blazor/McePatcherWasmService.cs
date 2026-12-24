@@ -163,6 +163,10 @@ public sealed class McePatcherWasmService : IDisposable
             var patches = new List<string>
             {
                 "fix-official-msa-login-after-signature-change",
+                "fix-ar-session-exit",
+                "fix-arcore-session-race",
+                "fix-qr-scanner",
+                "fix-qr-permission-context",
                 "disable-sunset-time-check",
                 "disable-license-check",
                 "disable-telemetry",

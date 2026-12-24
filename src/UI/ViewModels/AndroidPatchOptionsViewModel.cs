@@ -314,6 +314,10 @@ public sealed class AndroidPatchOptionsViewModel : ViewModelBase
     public IEnumerable<string> GetPatches()
     {
         yield return "fix-official-msa-login-after-signature-change";
+        yield return "fix-ar-session-exit";
+        yield return "fix-arcore-session-race";
+        yield return "fix-qr-scanner";
+        yield return "fix-qr-permission-context";
         if (DisableSunsetTimeCheck) yield return "disable-sunset-time-check";
         if (DisableLicenseCheck) yield return "disable-license-check";
         if (DisableTelemetry) yield return "disable-telemetry";
