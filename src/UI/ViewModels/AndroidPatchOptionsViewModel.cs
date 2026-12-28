@@ -314,6 +314,7 @@ public sealed class AndroidPatchOptionsViewModel : ViewModelBase
     public IEnumerable<string> GetPatches()
     {
         yield return "fix-official-msa-login-after-signature-change";
+        yield return "add-account-picker-remove-button";
         yield return "fix-ar-session-exit";
         yield return "fix-arcore-session-race";
         yield return "fix-qr-scanner";
