@@ -315,6 +315,7 @@ public sealed class AndroidPatchOptionsViewModel : ViewModelBase
     {
         yield return "fix-official-msa-login-after-signature-change";
         yield return "add-account-picker-remove-button";
+        yield return "remove-sunset-notice-and-persist-safety-warning";
         yield return "fix-ar-session-exit";
         yield return "fix-arcore-session-race";
         yield return "fix-qr-scanner";

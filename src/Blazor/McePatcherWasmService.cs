@@ -164,6 +164,7 @@ public sealed class McePatcherWasmService : IDisposable
             {
                 "fix-official-msa-login-after-signature-change",
                 "add-account-picker-remove-button",
+                "remove-sunset-notice-and-persist-safety-warning",
                 "fix-ar-session-exit",
                 "fix-arcore-session-race",
                 "fix-qr-scanner",

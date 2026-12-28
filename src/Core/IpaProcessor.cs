@@ -128,6 +128,10 @@ public static class IpaProcessor
             Log.Debug("Done");
         }
 
+        Log.Information("Removing sunset notice and persisting safety confirmation");
+        PatchSunsetNoticeAndSafetyWarning(exeData);
+        Log.Debug("Done");
+
         if (options.DisableSpeedLimit)
         {
             Log.Information("Disabling moving-too-fast speed limit");
@@ -402,6 +406,65 @@ public static class IpaProcessor
         (0x2B2D4, new byte[] { 0xA8, 0x01, 0x00, 0x34 }, new byte[] { 0x1F, 0x20, 0x03, 0xD5 }),
         (0x2B5E0, new byte[] { 0x48, 0x02, 0x00, 0x54 }, new byte[] { 0x4E, 0x02, 0x00, 0x54 }),
     ];
+
+    private const long SunsetNoticeFunctionAddress = 0x161BE8C;
+
+    private static readonly byte[] SunsetNoticeOriginalPrologue =
+    [
+        0xFF, 0xC3, 0x00, 0xD1, 0xF4, 0x4F, 0x01, 0xA9, 0xFD, 0x7B, 0x02, 0xA9, 0xFD, 0x83, 0x00, 0x91,
+    ];
+
+    // Replaces GpsModel::shouldShowSunsetModal to mark the sunset modal dismissed (model+0x300 = 1) and return 0,
+    // and places two helpers in the freed body:
+    //   +0x10: checks persisted BoolOption vr_tap_turn (0x110) before showing gps_trespassing_modal ("Be nice!...")
+    //   +0x34: sets vr_tap_turn = true and flushes Options::save() when the player taps OK, then tail-calls original
+    private static readonly byte[] SunsetNoticeAndSafetyWarningStub =
+    [
+        0x28, 0x00, 0x80, 0x52, 0x08, 0x00, 0x0C, 0x39, 0xE0, 0x03, 0x1F, 0x2A, 0xC0, 0x03, 0x5F, 0xD6,
+        0xE0, 0x03, 0x13, 0xAA, 0xB0, 0x08, 0x00, 0x94, 0x80, 0x0B, 0x00, 0xB4, 0x01, 0x22, 0x80, 0x52,
+        0x89, 0xD0, 0xCA, 0x97, 0x20, 0x0B, 0x00, 0xB4, 0x9F, 0x26, 0x51, 0x94, 0xA0, 0x07, 0x00, 0x37,
+        0x56, 0x00, 0x00, 0x14, 0xF3, 0x53, 0xBE, 0xA9, 0xFD, 0x7B, 0x01, 0xA9, 0xF3, 0x03, 0x00, 0xAA,
+        0xA5, 0x08, 0x00, 0x94, 0x40, 0x01, 0x00, 0xB4, 0xF4, 0x03, 0x00, 0xAA, 0x01, 0x22, 0x80, 0x52,
+        0x7D, 0xD0, 0xCA, 0x97, 0xC0, 0x00, 0x00, 0xB4, 0x21, 0x00, 0x80, 0x52, 0x22, 0x00, 0x80, 0x52,
+        0x7F, 0x35, 0x51, 0x94, 0xE0, 0x03, 0x14, 0xAA, 0x57, 0x31, 0xCB, 0x97, 0xE0, 0x03, 0x13, 0xAA,
+        0xFD, 0x7B, 0x41, 0xA9, 0xF3, 0x53, 0xC2, 0xA8, 0x9C, 0x01, 0x00, 0x14,
+    ];
+
+    private const long SafetyWarningCheckSiteAddress = 0x161BFA8;
+    private static readonly byte[] SafetyWarningCheckSiteOriginal = [0x60, 0x03, 0x00, 0x34];
+    private static readonly byte[] SafetyWarningCheckSitePatched = [0xA0, 0xF7, 0xFF, 0x34];
+
+    private const long SafetyWarningAcceptSiteAddress = 0x159164C;
+    private static readonly byte[] SafetyWarningAcceptSiteOriginal = [0xCA, 0x2B, 0x02, 0x94];
+    private static readonly byte[] SafetyWarningAcceptSitePatched = [0x1D, 0x2A, 0x02, 0x94];
+
+    private static void PatchSunsetNoticeAndSafetyWarning(byte[] data)
+    {
+        var actualPrologue = new byte[SunsetNoticeOriginalPrologue.Length];
+        Array.Copy(data, SunsetNoticeFunctionAddress, actualPrologue, 0, actualPrologue.Length);
+        if (!actualPrologue.SequenceEqual(SunsetNoticeOriginalPrologue))
+        {
+            throw new InvalidDataException($"Unexpected bytes at sunset modal function 0x{SunsetNoticeFunctionAddress:X} (found {Convert.ToHexString(actualPrologue)}, expected {Convert.ToHexString(SunsetNoticeOriginalPrologue)}), the binary may be different from the supported version");
+        }
+
+        var actualCheck = new byte[4];
+        Array.Copy(data, SafetyWarningCheckSiteAddress, actualCheck, 0, 4);
+        if (!actualCheck.SequenceEqual(SafetyWarningCheckSiteOriginal))
+        {
+            throw new InvalidDataException($"Unexpected bytes at safety warning check site 0x{SafetyWarningCheckSiteAddress:X} (found {Convert.ToHexString(actualCheck)}, expected {Convert.ToHexString(SafetyWarningCheckSiteOriginal)}), the binary may be different from the supported version");
+        }
+
+        var actualAccept = new byte[4];
+        Array.Copy(data, SafetyWarningAcceptSiteAddress, actualAccept, 0, 4);
+        if (!actualAccept.SequenceEqual(SafetyWarningAcceptSiteOriginal))
+        {
+            throw new InvalidDataException($"Unexpected bytes at safety warning accept site 0x{SafetyWarningAcceptSiteAddress:X} (found {Convert.ToHexString(actualAccept)}, expected {Convert.ToHexString(SafetyWarningAcceptSiteOriginal)}), the binary may be different from the supported version");
+        }
+
+        Array.Copy(SunsetNoticeAndSafetyWarningStub, 0, data, SunsetNoticeFunctionAddress, SunsetNoticeAndSafetyWarningStub.Length);
+        Array.Copy(SafetyWarningCheckSitePatched, 0, data, SafetyWarningCheckSiteAddress, 4);
+        Array.Copy(SafetyWarningAcceptSitePatched, 0, data, SafetyWarningAcceptSiteAddress, 4);
+    }
 
     private const long ForceInteractiveSignInAddress = 0x6F9314;
 
