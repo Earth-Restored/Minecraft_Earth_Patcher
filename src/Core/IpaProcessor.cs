@@ -775,11 +775,13 @@ public static class IpaProcessor
 
     private const long MainSlotAreaOffset = 0x43F75E0;
     private const long MainSlotAreaSize = 0x43F8000 - 0x43F75E0;
+    private const long RealmsApiGateAddress = 0x57464;
     private const long MultiplayerAuthInitAddress = 0x854F20;
     private const long MultiplayerAuthInitEndAddress = 0x854F94;
     private const long StdStringAssignCStrStubVm = 0x103DF4534L;
     private const long WebTokenRootKeyCheckAddress = 0x26A7454;
 
+    private static readonly byte[] RealmsApiGateOriginal = [0x20, 0x07, 0x00, 0x34];
     private static readonly byte[] MultiplayerAuthInitOriginal = [0xE0, 0x07, 0x1C, 0x32, 0x25, 0x7F, 0xD6, 0x94];
     private static readonly byte[] WebTokenRootKeyCheckOriginal = [0xC0, 0x02, 0x00, 0x54];
     private static readonly byte[] Arm64Nop = [0x1F, 0x20, 0x03, 0xD5];
@@ -912,6 +914,13 @@ public static class IpaProcessor
 
     private static void PatchMultiplayerAuth(byte[] data, string scheme, string hostname, ref long cursor)
     {
+        var actualRealmsGate = new byte[RealmsApiGateOriginal.Length];
+        Array.Copy(data, RealmsApiGateAddress, actualRealmsGate, 0, actualRealmsGate.Length);
+        if (!actualRealmsGate.SequenceEqual(RealmsApiGateOriginal))
+        {
+            throw new InvalidDataException($"Unexpected bytes at RealmsAPI gate site 0x{RealmsApiGateAddress:X} (found {Convert.ToHexString(actualRealmsGate)}, expected {Convert.ToHexString(RealmsApiGateOriginal)}), the binary may be different from the supported version");
+        }
+
         var actualInit = new byte[MultiplayerAuthInitOriginal.Length];
         Array.Copy(data, MultiplayerAuthInitAddress, actualInit, 0, actualInit.Length);
         if (!actualInit.SequenceEqual(MultiplayerAuthInitOriginal))
@@ -959,6 +968,7 @@ public static class IpaProcessor
             WriteInsn(Arm64Nop);
         }
 
+        Array.Copy(Arm64Nop, 0, data, RealmsApiGateAddress, Arm64Nop.Length);
         Array.Copy(Arm64Nop, 0, data, WebTokenRootKeyCheckAddress, Arm64Nop.Length);
     }
 
