@@ -775,6 +775,16 @@ public static class IpaProcessor
 
     private const long MainSlotAreaOffset = 0x43F75E0;
     private const long MainSlotAreaSize = 0x43F8000 - 0x43F75E0;
+    private const long MultiplayerAuthInitAddress = 0x854F20;
+    private const long MultiplayerAuthInitEndAddress = 0x854F94;
+    private const long StdStringAssignCStrStubVm = 0x103DF4534L;
+    private const long WebTokenRootKeyCheckAddress = 0x26A7454;
+
+    private static readonly byte[] MultiplayerAuthInitOriginal = [0xE0, 0x07, 0x1C, 0x32, 0x25, 0x7F, 0xD6, 0x94];
+    private static readonly byte[] WebTokenRootKeyCheckOriginal = [0xC0, 0x02, 0x00, 0x54];
+    private static readonly byte[] Arm64Nop = [0x1F, 0x20, 0x03, 0xD5];
+    private static readonly byte[] StpXzrXzrX19Offset40 = [0x7F, 0x7E, 0x04, 0xA9];
+    private static readonly byte[] StrXzrX19Offset50 = [0x7F, 0x2A, 0x00, 0xF9];
 
     private sealed class EndpointSite
     {
@@ -893,6 +903,75 @@ public static class IpaProcessor
             Array.Copy(EncodeAdrp(site.Adrp + 0x100000000L, site.Rd, targetVm & ~0xFFFL), 0, data, site.Adrp, 4);
             Array.Copy(EncodeAddImm(site.Rd, site.Rd, targetVm & 0xFFF), 0, data, site.Add, 4);
         }
+
+        if (xboxlive)
+        {
+            PatchMultiplayerAuth(data, xboxliveScheme ?? scheme, xboxliveHostname ?? hostname, ref cursor);
+        }
+    }
+
+    private static void PatchMultiplayerAuth(byte[] data, string scheme, string hostname, ref long cursor)
+    {
+        var actualInit = new byte[MultiplayerAuthInitOriginal.Length];
+        Array.Copy(data, MultiplayerAuthInitAddress, actualInit, 0, actualInit.Length);
+        if (!actualInit.SequenceEqual(MultiplayerAuthInitOriginal))
+        {
+            throw new InvalidDataException($"Unexpected bytes at multiplayer auth init site 0x{MultiplayerAuthInitAddress:X} (found {Convert.ToHexString(actualInit)}, expected {Convert.ToHexString(MultiplayerAuthInitOriginal)}), the binary may be different from the supported version");
+        }
+
+        var actualRootKeyCheck = new byte[WebTokenRootKeyCheckOriginal.Length];
+        Array.Copy(data, WebTokenRootKeyCheckAddress, actualRootKeyCheck, 0, actualRootKeyCheck.Length);
+        if (!actualRootKeyCheck.SequenceEqual(WebTokenRootKeyCheckOriginal))
+        {
+            throw new InvalidDataException($"Unexpected bytes at WebToken root key check site 0x{WebTokenRootKeyCheckAddress:X} (found {Convert.ToHexString(actualRootKeyCheck)}, expected {Convert.ToHexString(WebTokenRootKeyCheckOriginal)}), the binary may be different from the supported version");
+        }
+
+        var urlBytes = Encoding.ASCII.GetBytes($"{scheme}://{hostname}/multiplayer.minecraft.net/\0");
+        if (urlBytes.Length > MainSlotAreaOffset + MainSlotAreaSize - cursor)
+        {
+            throw new InvalidDataException("Multiplayer auth redirect string is too long for the available free space");
+        }
+
+        Array.Copy(urlBytes, 0, data, cursor, urlBytes.Length);
+        var urlVm = cursor + 0x100000000L;
+        cursor += urlBytes.Length;
+
+        long patchOffset = MultiplayerAuthInitAddress;
+        void WriteInsn(byte[] insn)
+        {
+            Array.Copy(insn, 0, data, patchOffset, 4);
+            patchOffset += 4;
+        }
+
+        WriteInsn(EncodeAddImm(0, 19, 0x28));
+        WriteInsn(EncodeAdrp(patchOffset + 0x100000000L, 1, urlVm & ~0xFFFL));
+        WriteInsn(EncodeAddImm(1, 1, urlVm & 0xFFF));
+        WriteInsn(EncodeBl(patchOffset + 0x100000000L, StdStringAssignCStrStubVm));
+        WriteInsn(StpXzrXzrX19Offset40);
+        WriteInsn(StrXzrX19Offset50);
+        WriteInsn(EncodeAddImm(0, 19, 0x40));
+        WriteInsn(EncodeAdrp(patchOffset + 0x100000000L, 1, urlVm & ~0xFFFL));
+        WriteInsn(EncodeAddImm(1, 1, urlVm & 0xFFF));
+        WriteInsn(EncodeBl(patchOffset + 0x100000000L, StdStringAssignCStrStubVm));
+
+        while (patchOffset < MultiplayerAuthInitEndAddress)
+        {
+            WriteInsn(Arm64Nop);
+        }
+
+        Array.Copy(Arm64Nop, 0, data, WebTokenRootKeyCheckAddress, Arm64Nop.Length);
+    }
+
+    private static byte[] EncodeBl(long pcVm, long targetVm)
+    {
+        var delta = (targetVm - pcVm) >> 2;
+        if (delta < -0x2000000 || delta > 0x1FFFFFF)
+        {
+            throw new InvalidDataException($"BL out of range: 0x{pcVm:X} -> 0x{targetVm:X}");
+        }
+
+        uint insn = 0x94000000u | (uint)(delta & 0x03FFFFFF);
+        return BitConverter.GetBytes(insn);
     }
 
     private static byte[] EncodeAdrp(long pcVm, int rd, long targetPage)
