@@ -334,6 +334,7 @@ public sealed class AndroidPatchOptionsViewModel : ViewModelBase
         {
             yield return "change-xboxlive-address-base";
             yield return "change-xboxlive-address-extra";
+            yield return "change-multiplayer-auth";
         }
         if (ChangeSkinPackKey) yield return "change-skin-pack-key";
         yield return "add-arcore-apikey"; // make sure it runs after change-package-name

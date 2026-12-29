@@ -1,0 +1,28 @@
+{
+    "Prerequisites":
+    [
+        {
+            "Type": "Basic",
+            "RequiredPatch": "extend-libgenoa"
+        },
+        {
+            "Type": "Conditional",
+            "RequiredPatch": "allow-http",
+            "VariableName": "xboxliveprotocol",
+            "VariableValue": "http",
+            "Equality": "StartsWith"
+        }
+    ],
+    "VariablesUsed":
+    [
+        "xboxliveprotocol"
+    ],
+    "BinaryVariables":
+    [
+        {
+            "File": "lib/arm64-v8a/libgenoa.so",
+            "HexAddress": "0x07000400",
+            "TemplateString": "${xboxliveprotocol}multiplayer.minecraft.net/"
+        }
+    ]
+}

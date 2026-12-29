@@ -181,6 +181,7 @@ public sealed class McePatcherWasmService : IDisposable
                 "change-xboxab-address",
                 "change-xboxlive-address-base",
                 "change-xboxlive-address-extra",
+                "change-multiplayer-auth",
                 "change-skin-pack-key",
                 "add-arcore-apikey"
             };
